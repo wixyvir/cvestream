@@ -163,6 +163,11 @@ publication = Table(
     # Group item GUID (story 5.2), built once at decision time; NULL when the
     # row is published on its own or older than this column.
     Column("group_guid", Text, nullable=True),
+    # The impact code (story 6.2), decided once. `impact_source` is `NULL` only
+    # on rows older than these columns.
+    Column("impact_code", Text, nullable=True),
+    Column("impact_source", Text, nullable=True),
+    Column("impact_evidence", Text, nullable=True),
     Column("products_json", JSON, nullable=False),
     Column("labels_json", JSON, nullable=False),
     Column("published_at", UTCDateTime, nullable=False),

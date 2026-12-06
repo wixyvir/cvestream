@@ -5,10 +5,16 @@ from pathlib import Path
 from types import MappingProxyType
 
 import pytest
+import respx
 from sqlalchemy import Table, select
 from structlog.testing import capture_logs
 
 from cvestream.config.provider import ConfigSnapshot
+from cvestream.domain.classification import (
+    Classification,
+    ImpactCode,
+    ImpactSource,
+)
 from cvestream.domain.endpoint import Endpoint, ProductEntry, Rules
 from cvestream.domain.matcher import PassThrough
 from cvestream.domain.model import (
@@ -20,6 +26,7 @@ from cvestream.domain.model import (
     SourceRecord,
 )
 from cvestream.domain.publication import PublicationDecision
+from cvestream.http import HttpClient
 from cvestream.pipeline.run import (
     RunResult,
     SourceBatch,
@@ -28,6 +35,7 @@ from cvestream.pipeline.run import (
     run,
 )
 from cvestream.sources.base import FetchResult
+from cvestream.sources.cisa_kev import CATALOG_URL, CisaKevAdapter
 from cvestream.state import schema
 from cvestream.state.db import State
 from cvestream.state.repository import Repository, StoredFeed
@@ -1209,6 +1217,109 @@ def test_held_back_is_not_counted_again_for_an_untouched_vulnerability(
         fake_clock,
     )
     assert fourth.held_back == {"team-php": 1}
+
+
+# --- story 6.2: the impact code is decided once, stored, rendered (FR-28) ---
+
+KEV_FIXTURE = (
+    Path(__file__).parents[2] / "fixtures" / "cisa_kev" / "cisa_kev_catalog.json"
+)
+
+
+def _kev_cwe(
+    clock: FakeClock,
+    cve: str = CVE,
+    cwes: tuple[str, ...] = ("CWE-94",),
+    description: str = "A flaw in php",
+) -> SourceRecord:
+    now = clock.now()
+    return SourceRecord(
+        source="cisa_kev",
+        record_id=cve,
+        observed_at=now,
+        aliases=(cve,),
+        description=Sourced(description, "cisa_kev", now),
+        kev=(
+            Sourced(
+                KevEntry(KevCatalog.CISA_KEV, added_at=now - timedelta(minutes=5)),
+                "cisa_kev",
+                now,
+            ),
+        ),
+        cwes=Sourced(cwes, "cisa_kev", now),
+    )
+
+
+def test_a_decision_carries_its_classification_into_the_row_and_the_feed(
+    state: State, fake_clock: FakeClock
+) -> None:
+    snapshot = _snapshot(_endpoint())
+    result = run(state, snapshot, [_batch(_kev_cwe(fake_clock))], fake_clock)
+    assert _kinds(result) == [("team-php", "new")]
+    decision = result.decisions[0]
+    assert decision.impact == Classification(
+        ImpactCode.RCE, ImpactSource.KEV_CWE, "CWE-94"
+    )
+    with state.transaction() as repo:
+        row = repo._connection.execute(select(schema.publication)).one()
+    assert row.impact_code == "RCE"
+    assert row.impact_source == "kev_cwe"
+    assert row.impact_evidence == "CWE-94"
+    # the stored row round-trips into the entry the feed is rendered from
+    with state.transaction() as repo:
+        (stored,) = repo.publications_since(["team-php"], START)["team-php"]
+    assert stored.impact == Classification(
+        ImpactCode.RCE, ImpactSource.KEV_CWE, "CWE-94"
+    )
+
+
+def test_a_decision_without_kev_data_stores_the_none_source(
+    state: State, fake_clock: FakeClock
+) -> None:
+    result = run(state, _snapshot(_endpoint()), [_batch(_euvd(fake_clock))], fake_clock)
+    assert result.decisions[0].impact == Classification(None, ImpactSource.NONE, None)
+    with state.transaction() as repo:
+        row = repo._connection.execute(select(schema.publication)).one()
+    assert row.impact_code is None
+    assert row.impact_source == "none"
+    assert row.impact_evidence is None
+
+
+@pytest.mark.anyio
+async def test_the_first_kev_fetch_with_cwes_re_stores_once_and_reposts_nothing(
+    state: State, fake_clock: FakeClock, respx_mock: respx.MockRouter
+) -> None:
+    # AC 11: a state written without `cwes`, then the same catalogue with them.
+    respx_mock.get(CATALOG_URL).respond(200, content=KEV_FIXTURE.read_bytes())
+
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    async with HttpClient(sleep=no_sleep, random=lambda: 0.0, max_attempts=2) as http:
+        fetched = await CisaKevAdapter(http, fake_clock).fetch(None)
+    assert all(r.cwes is not None for r in fetched.records)
+    stripped = tuple(replace(r, cwes=None) for r in fetched.records)
+    snapshot = _snapshot(_endpoint())
+    kev_batch = lambda result: SourceBatch(  # noqa: E731
+        "cisa_kev", result
+    )
+    first = run(
+        state,
+        snapshot,
+        [kev_batch(FetchResult(records=stripped, next_cursor=None))],
+        fake_clock,
+    )
+    assert first.changed == 4
+    assert first.decisions == ()
+    fake_clock.advance(timedelta(minutes=15))
+    second = run(state, snapshot, [kev_batch(fetched)], fake_clock)
+    # every entry with CWEs is re-stored once, nothing is re-posted
+    assert second.changed == 4
+    assert second.decisions == ()
+    fake_clock.advance(timedelta(minutes=15))
+    third = run(state, snapshot, [kev_batch(fetched)], fake_clock)
+    assert third.changed == 0
+    assert third.decisions == ()
 
 
 def test_an_already_published_vulnerability_is_not_held_back(

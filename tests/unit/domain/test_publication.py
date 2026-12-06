@@ -2,8 +2,21 @@ import hashlib
 import itertools
 from datetime import UTC, datetime, timedelta, timezone
 
+from cvestream.domain.classification import (
+    NO_CODE,
+    Classification,
+    ImpactCode,
+    ImpactSource,
+)
 from cvestream.domain.endpoint import ProductEntry
 from cvestream.domain.matcher import MatchResult, PassThrough, ProductMatch
+from cvestream.domain.model import (
+    CvssScore,
+    KevCatalog,
+    KevEntry,
+    Sourced,
+    Vulnerability,
+)
 from cvestream.domain.publication import (
     BACKFILL_WINDOW,
     GROUP_MAX_MEMBERS,
@@ -230,6 +243,60 @@ def test_products_and_labels_come_from_the_match(
     assert decision is not None
     assert decision.products == ("php", "nginx")
     assert decision.labels == labels
+
+
+# --- impact code (story 6.2, FR-28): decided once with the decision ---
+
+
+def _kev_vulnerability(
+    cwes: tuple[str, ...] = (), title: str | None = None
+) -> Vulnerability:
+    return Vulnerability(
+        primary_id="CVE-2026-1234",
+        aliases=frozenset({"CVE-2026-1234"}),
+        titles=((Sourced(title, "cisa_kev", NOW),) if title is not None else ()),
+        cwes=(Sourced(cwes, "cisa_kev", NOW),) if cwes else (),
+        kev=(
+            Sourced(
+                KevEntry(KevCatalog.CISA_KEV),
+                "cisa_kev",
+                NOW,
+            ),
+        ),
+        scores=(Sourced(CvssScore(7.5), "euvd", NOW),),
+    )
+
+
+def test_decide_sets_the_impact_from_classify() -> None:
+    vulnerability = _kev_vulnerability(cwes=("CWE-94",))
+    decision = decide(_match(), vulnerability, [], NOW)
+    assert decision is not None
+    assert decision.impact == Classification(
+        ImpactCode.RCE, ImpactSource.KEV_CWE, "CWE-94"
+    )
+
+
+def test_decide_without_kev_data_gives_no_code() -> None:
+    decision = decide(_match(), _kev_vulnerability(), [], NOW)
+    assert decision is not None
+    assert decision.impact is NO_CODE
+
+
+def test_a_kev_decision_after_a_new_one_gets_its_own_classification() -> None:
+    plain = _kev_vulnerability()
+    first = decide(_match(), plain, [], NOW)
+    assert first is not None
+    assert first.impact is NO_CODE
+    # the same vulnerability becomes known-exploited and carries a CWE now
+    exploited = _kev_vulnerability(cwes=("CWE-287",), title="Foo Authentication Bypass")
+    second = decide(_match(), exploited, [_past("new", Band.HIGH)], NOW)
+    assert second is not None
+    assert second.kind == "kev"
+    assert second.impact == Classification(
+        ImpactCode.AUTH_BYPASS, ImpactSource.KEV_CWE, "CWE-287"
+    )
+    # the earlier decision keeps its own values
+    assert first.impact is NO_CODE
 
 
 # --- freshness (story 5.1): the decision time is an input, never a clock ---
