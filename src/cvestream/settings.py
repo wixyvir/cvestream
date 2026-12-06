@@ -39,6 +39,12 @@ DEFAULT_SOURCE_INTERVAL = timedelta(minutes=15)
 DEFAULT_EUVD_PAGE_PAUSE = timedelta(seconds=1.5)
 MAX_EUVD_PAGE_PAUSE = timedelta(seconds=60)
 DATABASE_FILE = "cvestream.db"
+# Story 6.2: descriptions longer than this are cut at a sentence boundary in
+# the first paragraph of an item and shown in full further down. 350 keeps the
+# facts line, Matched and the cut description inside Slack's ~495-character
+# preview window.
+DEFAULT_DESCRIPTION_MAX_CHARS = 350
+MIN_DESCRIPTION_MAX_CHARS = 100
 
 # The environment seen by the next `Settings()` construction. `load_settings`
 # sets it so tests (and callers) can inject an environment mapping.
@@ -115,6 +121,17 @@ class HttpSettings(BaseModel):
 
     public: PublicListenerSettings = Field(default_factory=PublicListenerSettings)
     private: PrivateListenerSettings = Field(default_factory=PrivateListenerSettings)
+
+
+class RenderSettings(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    # Longer descriptions are cut at a sentence boundary in the first
+    # paragraph of an item and shown in full further down (story 6.2). No
+    # upper bound: a large value disables truncation in practice.
+    description_max_chars: int = Field(
+        default=DEFAULT_DESCRIPTION_MAX_CHARS, ge=MIN_DESCRIPTION_MAX_CHARS
+    )
 
 
 class _EnvironSource(EnvSettingsSource):
@@ -263,6 +280,7 @@ class Settings(BaseSettings):
     data_dir: Path = Path("data")
     state: StateSettings = Field(default_factory=StateSettings)
     http: HttpSettings = Field(default_factory=HttpSettings)
+    render: RenderSettings = Field(default_factory=RenderSettings)
 
     @classmethod
     def settings_customise_sources(

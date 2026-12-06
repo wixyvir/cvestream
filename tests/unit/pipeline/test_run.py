@@ -1285,6 +1285,40 @@ def test_a_decision_without_kev_data_stores_the_none_source(
     assert row.impact_evidence is None
 
 
+def test_the_description_limit_reaches_the_renderer(
+    state: State, fake_clock: FakeClock
+) -> None:
+    long_description = "word " * 200  # 1000 chars
+    result = run(
+        state,
+        _snapshot(_endpoint()),
+        [_batch(_euvd(fake_clock, description=long_description))],
+        fake_clock,
+        description_max_chars=100,
+    )
+    xml = result.feeds["team-php"].xml
+    assert b"Full description:" in xml
+    assert "\N{HORIZONTAL ELLIPSIS}".encode() in xml
+    # the rendered feed shows the stored impact code and the provenance line
+    assert b"Provenance:" in xml
+
+
+def test_the_rendered_feed_shows_the_code_and_the_provenance(
+    state: State, fake_clock: FakeClock
+) -> None:
+    result = run(
+        state, _snapshot(_endpoint()), [_batch(_kev_cwe(fake_clock))], fake_clock
+    )
+    item = ET.fromstring(result.feeds["team-php"].xml).find("channel/item")  # noqa: S314
+    assert item is not None
+    description = item.findtext("description") or ""
+    first_line = description.split("<br/>")[0]
+    assert "RCE" in first_line
+    assert "Provenance:" in description
+    assert "code KEV CWE-94" in description
+    assert "text CISA KEV" in description
+
+
 @pytest.mark.anyio
 async def test_the_first_kev_fetch_with_cwes_re_stores_once_and_reposts_nothing(
     state: State, fake_clock: FakeClock, respx_mock: respx.MockRouter

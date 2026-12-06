@@ -207,7 +207,16 @@ async def _start(
 
     running.http = HttpClient()
     sources = sources_factory(settings.sources, running.http, clock)
-    worker = PipelineWorker(state, provider, snapshot, holder, clock)
+    worker = PipelineWorker(
+        state,
+        provider,
+        snapshot,
+        holder,
+        clock,
+        run_cycle=functools.partial(
+            cycle, description_max_chars=settings.render.description_max_chars
+        ),
+    )
     running.worker = asyncio.create_task(worker.work(stop))
     for scheduled in sources:
         name = scheduled.adapter.name
@@ -302,7 +311,15 @@ async def poll_once(
             for scheduled in sources_factory(settings.sources, http, clock):
                 adapter = scheduled.adapter
                 outcomes.append(await fetch_outcome(adapter, cursors.get(adapter.name)))
-        await asyncio.to_thread(cycle, state, provider, snapshot, outcomes, clock)
+        await asyncio.to_thread(
+            cycle,
+            state,
+            provider,
+            snapshot,
+            outcomes,
+            clock,
+            description_max_chars=settings.render.description_max_chars,
+        )
         return EXIT_OK
     finally:
         state.dispose()

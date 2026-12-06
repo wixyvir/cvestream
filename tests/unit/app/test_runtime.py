@@ -582,3 +582,55 @@ async def test_poll_once_lets_a_cycle_failure_propagate(
         await poll_once(
             harness.settings, clock=fake_clock, sources_factory=harness.sources_factory
         )
+
+
+# --- story 6.2: the render.description_max_chars setting reaches the cycle ---
+
+
+def _recording_run(monkeypatch: pytest.MonkeyPatch, recorded: list[object]) -> None:
+    """Record the `description_max_chars` kwarg `cycle` passes to `run`."""
+    original = pipeline_run.run
+
+    def recording(*args: Any, **kwargs: Any) -> Any:
+        recorded.append(kwargs.get("description_max_chars"))
+        return original(*args, **kwargs)
+
+    # `cycle` looks `run` up in its module, while `runtime` imports `cycle`
+    # by name: patching `pipeline_run.run` intercepts both paths.
+    monkeypatch.setattr(pipeline_run, "run", recording)
+
+
+@pytest.mark.anyio
+async def test_poll_once_passes_the_description_limit_to_the_cycle(
+    harness: _Harness, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness.settings = harness.load_settings(
+        CVESTREAM_RENDER__DESCRIPTION_MAX_CHARS="120"
+    )
+    harness.adapters = (_Adapter("euvd", FetchResult((_record(fake_clock),), "c1")),)
+    recorded: list[object] = []
+    _recording_run(monkeypatch, recorded)
+    code = await poll_once(
+        harness.settings, clock=fake_clock, sources_factory=harness.sources_factory
+    )
+    assert code == 0
+    assert recorded == [120]
+
+
+@pytest.mark.anyio
+async def test_the_daemon_passes_the_description_limit_to_the_cycle(
+    harness: _Harness, fake_clock: FakeClock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # the serve() path: the PipelineWorker built in _start() must carry the
+    # setting through functools.partial(cycle, ...)
+    harness.settings = harness.load_settings(
+        CVESTREAM_RENDER__DESCRIPTION_MAX_CHARS="120"
+    )
+    harness.adapters = (_Adapter("euvd", FetchResult((_record(fake_clock),), "c1")),)
+    recorded: list[object] = []
+    _recording_run(monkeypatch, recorded)
+    task = asyncio.ensure_future(harness.serve())
+    await _first_cycle_applied(harness)
+    harness.stop.set()
+    assert await task == 0
+    assert recorded == [120]
