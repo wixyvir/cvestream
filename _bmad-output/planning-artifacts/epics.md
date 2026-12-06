@@ -51,7 +51,7 @@ This document provides the complete epic and story breakdown for cvestream, deco
 - FR-28: Impact code from a closed list on the facts line: KEV CWE → KEV name → LLM `(AI)` → none; fixed at decision time.
 - FR-29: CERT-EU's stated per-CVE CVSS score counts as a score; per-endpoint opt-in exempts CERT-EU-carried vulnerabilities from `require_score`.
 - FR-30: Descriptions over the configured limit are cut at a sentence boundary, full text further down.
-- FR-31: Provenance line at the end of each item, fixed at decision time.
+- FR-31: Provenance line at the end of each item; its code part fixed at decision time.
 - FR-32: Optional, provider-agnostic (OpenAI-compatible) LLM, off by default, fail-open.
 - FR-33: AI summary (`on_overflow` | `always`, product override), once per vulnerability, frozen once published.
 - FR-34: Per-endpoint LLM context filter (applies / doubtful / does not apply), annotate or drop, known-exploited annotate-only, drops recorded.
@@ -813,7 +813,7 @@ With several CWEs, the most severe code wins (`RCE` > `PRIVESC` > `AUTH-BYPASS` 
 
 **Given** a single item
 **When** it is rendered
-**Then** its body ends with a `<p>` such as `Provenance: code KEV CWE-78 · text EUVD, truncated`, built only from values stored at decision time and from the render-time text mode, so it never changes after publication; a group item (story 5.2) carries none
+**Then** its body ends with a `<p>` such as `Provenance: code KEV CWE-78 · text EUVD, truncated`, its code part built only from values stored at decision time, its text part (the source of the description shown and the text mode) at render time, like the rest of the body; it never changes for the same state; a group item (story 5.2) carries none
 
 **Acceptance criteria (stability and counters):**
 
