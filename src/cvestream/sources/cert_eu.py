@@ -418,7 +418,7 @@ def _records(
         )
         # A score the advisory text states for this CVE only (FR-29); unknown
         # stays `()`, never `0` or `Sourced(None)`.
-        scores = (
+        scores: tuple[Sourced[CvssScore | None], ...] = (
             (Sourced(CvssScore(stated[cve]), NAME, observed_at),)
             if cve is not None and cve in stated
             else ()
