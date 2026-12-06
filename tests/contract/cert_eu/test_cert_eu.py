@@ -13,12 +13,14 @@ from packaging.version import Version
 from structlog.testing import capture_logs
 
 from cvestream.clock import SystemClock
+from cvestream.domain import matcher
 from cvestream.domain.endpoint import Endpoint, ProductEntry
 from cvestream.domain.matcher import match
 from cvestream.domain.model import CvssScore, Sourced
 from cvestream.http import HttpClient
 from cvestream.pipeline.correlate import build_vulnerability, merge_keys
 from cvestream.pipeline.normalize import normalize
+from cvestream.sources import cert_eu
 from cvestream.sources.base import (
     FetchResult,
     SourceAdapter,
@@ -114,6 +116,11 @@ async def _fetch(make_adapter: MakeAdapter, cursor: str | None) -> FetchResult:
 def test_adapter_satisfies_the_protocol(fake_clock: FakeClock) -> None:
     adapter: SourceAdapter = CertEuAdapter(HttpClient(), fake_clock)
     assert adapter.name == "cert_eu"
+
+
+def test_the_source_name_matches_the_early_warning_source() -> None:
+    # `domain` cannot import `sources`, so the constant is checked here (story 6.1).
+    assert cert_eu.NAME == matcher.EARLY_WARNING_SOURCE
 
 
 # --- 1, 2: one record per CVE, field mapping --------------------------------------
