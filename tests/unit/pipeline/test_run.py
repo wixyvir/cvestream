@@ -1303,6 +1303,34 @@ def test_the_description_limit_reaches_the_renderer(
     assert b"Provenance:" in xml
 
 
+def test_the_description_counter_counts_single_items_only(
+    state: State, fake_clock: FakeClock
+) -> None:
+    grouped = _snapshot(_endpoint(group_by_product=True))
+    burst = run(state, grouped, [_batch(*_euvd_records(fake_clock, 3))], fake_clock)
+    assert len(burst.decisions) == 3
+    # group members are not counted
+    assert burst.description == {"verbatim": 0, "truncated": 0}
+    fake_clock.advance(timedelta(minutes=15))
+    single = run(
+        state,
+        _snapshot(_endpoint()),
+        [_batch(_euvd(fake_clock, record_id="EUVD-2026-9", cve="CVE-2026-1009"))],
+        fake_clock,
+    )
+    assert _kinds(single) == [("team-php", "new")]
+    assert single.description == {"verbatim": 1, "truncated": 0}
+    # a decision without any description is not counted either
+    fake_clock.advance(timedelta(minutes=15))
+    no_description = replace(
+        _euvd(fake_clock, record_id="EUVD-2026-10", cve="CVE-2026-1010"),
+        description=None,
+    )
+    bare = run(state, _snapshot(_endpoint()), [_batch(no_description)], fake_clock)
+    assert _kinds(bare) == [("team-php", "new")]
+    assert bare.description == {"verbatim": 0, "truncated": 0}
+
+
 def test_the_rendered_feed_shows_the_code_and_the_provenance(
     state: State, fake_clock: FakeClock
 ) -> None:

@@ -5,6 +5,12 @@ from types import MappingProxyType
 from structlog.testing import capture_logs
 
 from cvestream.config.provider import ConfigSnapshot
+from cvestream.domain.classification import (
+    NO_CODE,
+    Classification,
+    ImpactCode,
+    ImpactSource,
+)
 from cvestream.domain.endpoint import Endpoint, ProductEntry
 from cvestream.domain.matcher import PassThrough
 from cvestream.domain.model import SourceRecord
@@ -36,7 +42,10 @@ def _snapshot(*endpoints: Endpoint) -> ConfigSnapshot:
 
 
 def _decision(
-    endpoint_id: str, *labels: PassThrough, guid: str | None = None
+    endpoint_id: str,
+    *labels: PassThrough,
+    guid: str | None = None,
+    impact: Classification | None = None,
 ) -> PublicationDecision:
     return PublicationDecision(
         endpoint_id=endpoint_id,
@@ -47,11 +56,14 @@ def _decision(
         is_known_exploited=False,
         products=("php",),
         labels=frozenset(labels),
+        impact=NO_CODE if impact is None else impact,
     )
 
 
 def _result(
-    *decisions: PublicationDecision, held_back: Mapping[str, int] = MappingProxyType({})
+    *decisions: PublicationDecision,
+    held_back: Mapping[str, int] = MappingProxyType({}),
+    description: Mapping[str, int] = MappingProxyType({"verbatim": 0, "truncated": 0}),
 ) -> RunResult:
     return RunResult(
         decisions=decisions,
@@ -61,6 +73,7 @@ def _result(
         touched=0,
         feeds=MappingProxyType({}),
         held_back=held_back,
+        description=description,
     )
 
 
@@ -128,6 +141,8 @@ def test_log_summary_writes_only_the_fields_that_apply() -> None:
         score_unknown=1,
         versions_unknown=0,
         held_back={"a": 3},
+        classification={"kev_cwe": 1, "kev_name": 0, "llm": 0, "none": 1},
+        description={"verbatim": 1, "truncated": 1},
         duration_ms=7,
     )
     with capture_logs() as logs:
@@ -144,6 +159,8 @@ def test_log_summary_writes_only_the_fields_that_apply() -> None:
     assert entry["score_unknown"] == 1
     assert entry["versions_unknown"] == 0
     assert entry["held_back"] == {"a": 3}
+    assert entry["classification"] == {"kev_cwe": 1, "kev_name": 0, "llm": 0, "none": 1}
+    assert entry["description"] == {"verbatim": 1, "truncated": 1}
     assert entry["count"] == 2
     assert entry["duration_ms"] == 7
 
@@ -162,3 +179,52 @@ def test_held_back_is_empty_when_no_endpoint_uses_require_score() -> None:
     (entry,) = logs
     assert entry["event"] == "cycle.summary"
     assert entry["held_back"] == {}
+
+
+# --- story 6.2: classification and description counters (AC 10) ---
+
+
+def test_classification_counts_every_decision_with_zeros_included() -> None:
+    result = _result(
+        _decision("a", guid="g1"),
+        _decision(
+            "a",
+            guid="g2",
+            impact=Classification(ImpactCode.RCE, ImpactSource.KEV_CWE, "CWE-94"),
+        ),
+        _decision(
+            "a",
+            guid="g3",
+            impact=Classification(
+                ImpactCode.PRIVESC, ImpactSource.KEV_NAME, "privilege escalation"
+            ),
+        ),
+    )
+    summary = summarize([], _snapshot(_endpoint("a")), result, 0)
+    assert summary.classification == {
+        "kev_cwe": 1,
+        "kev_name": 1,
+        "llm": 0,
+        "none": 1,
+    }
+    # enum order in the logged dict
+    assert list(summary.classification) == ["kev_cwe", "kev_name", "llm", "none"]
+    with capture_logs() as logs:
+        log_summary(summary)
+    (entry,) = logs
+    assert entry["classification"] == {
+        "kev_cwe": 1,
+        "kev_name": 1,
+        "llm": 0,
+        "none": 1,
+    }
+
+
+def test_description_is_copied_from_the_run_with_zeros() -> None:
+    result = _result(description=MappingProxyType({"verbatim": 2, "truncated": 1}))
+    summary = summarize([], _snapshot(), result, 0)
+    assert summary.description == {"verbatim": 2, "truncated": 1}
+    with capture_logs() as logs:
+        log_summary(summary)
+    (entry,) = logs
+    assert entry["description"] == {"verbatim": 2, "truncated": 1}
