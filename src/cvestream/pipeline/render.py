@@ -20,8 +20,11 @@ first `SLACK_PREVIEW_CHARS` plain-text characters of the description and appears
 to keep only the first block-level elements (consistent with the paragraph and
 line hypotheses, inferred from a local replay and the ~208-character posts of
 2026-11-19, not measured against Slack), so the first `<p>` holds the facts
-line, the matched products and the full description. Unknown is `unknown`,
-never `0`, `n/a` or an empty string.
+line, the matched products and the description (cut at a sentence boundary
+when longer than `render.description_max_chars`, story 6.2). The facts line
+carries the impact code stored on the publication (left out on rows older than
+the impact columns). A single item ends with a provenance `<p>` (story 6.2).
+Unknown is `unknown`, never `0`, `n/a` or an empty string.
 
 Group items (story 5.2, FR-27): rows sharing a stored `group_guid` collapse
 into one item. Grouping happened at decision time and is never redone here:
@@ -44,6 +47,7 @@ from datetime import UTC, datetime
 from email.utils import format_datetime
 from urllib.parse import urlsplit
 
+from cvestream.domain.classification import Classification, ImpactSource
 from cvestream.domain.endpoint import Endpoint, ProductEntry
 from cvestream.domain.identity import AliasKind, alias_kind
 from cvestream.domain.matcher import PassThrough, affected_hits
@@ -56,6 +60,7 @@ from cvestream.domain.publication import (
     member_order_key,
 )
 from cvestream.domain.severity import Band, band_of, max_score
+from cvestream.settings import DEFAULT_DESCRIPTION_MAX_CHARS
 
 # RSS 2.0 requires a channel link; the daemon does not know its public base URL.
 CHANNEL_LINK = "https://github.com/wixyvir/cvestream"
@@ -82,6 +87,14 @@ _SOURCE_ORDER = {"euvd": 0, "eu_kev": 1, "cisa_kev": 2, "cert_eu": 3}
 _PROSE_SOURCES = frozenset({"cert_eu"})
 _KEV_NAMES = {KevCatalog.CISA_KEV: "CISA KEV", KevCatalog.EU_KEV: "EU KEV"}
 _KEV_ORDER = (KevCatalog.CISA_KEV, KevCatalog.EU_KEV)
+# Display names of the sources in the provenance line (story 6.2); any other
+# source name is shown raw.
+_SOURCE_NAMES = {
+    "euvd": "EUVD",
+    "eu_kev": "EU KEV",
+    "cisa_kev": "CISA KEV",
+    "cert_eu": "CERT-EU",
+}
 # XML 1.0 `Char` production; also drops lone surrogates. Escapes, not literal
 # characters: U+E000 is invisible and an editor may normalise the others.
 _FORBIDDEN = re.compile("[^\t\n\r\x20-\ud7ff\ue000-\ufffd\U00010000-\U0010ffff]")
@@ -106,6 +119,9 @@ class FeedEntry:
     is_fresh: bool | None = None
     # Group item GUID (story 5.2); `None` when published on its own.
     group_guid: str | None = None
+    # The impact code decided at decision time (story 6.2); `None` on rows
+    # older than the impact columns.
+    impact: Classification | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -231,7 +247,7 @@ def _matched(entry: FeedEntry) -> str:
 
 
 def _facts(entry: FeedEntry) -> str:
-    """The facts line: band, highest CVSS, exploited, published, updated."""
+    """The facts line: band, impact code, CVSS, exploited, published, updated."""
     vulnerability = entry.vulnerability
     score = max_score(vulnerability.scores)
     band = band_of(score).value
@@ -245,7 +261,12 @@ def _facts(entry: FeedEntry) -> str:
     exploited = "yes" if vulnerability.is_known_exploited else "no"
     dot = " \N{MIDDLE DOT} "
     published = _day(vulnerability.published_at)
-    facts = f"{band}{dot}{cvss}{dot}exploited: {exploited}{dot}published {published}"
+    facts = band
+    # The impact code from the stored decision; left out on older rows (`None`)
+    # and when the decision found no code (`none` shows no code).
+    if entry.impact is not None and entry.impact.code is not None:
+        facts += f"{dot}{entry.impact.code.value}"
+    facts += f"{dot}{cvss}{dot}exploited: {exploited}{dot}published {published}"
     # Left out when it falls on the same UTC day as `published` (comparing the
     # rendered days also drops `updated unknown` when both are unknown).
     updated = _day(vulnerability.updated_at)
@@ -349,6 +370,76 @@ def _summary(vulnerability: Vulnerability) -> str:
     return text or UNKNOWN
 
 
+def cut_description(text: str, limit: int) -> str | None:
+    """`text` cut to fit `limit`, or `None` when it already fits (story 6.2).
+
+    Cut at the last sentence end (`.`, `!` or `?` followed by a space) such
+    that the text plus ` …` fits in the limit; otherwise at the last space
+    within the limit minus one, followed by `…`; with no space at all, a hard
+    cut followed by `…`. The result, ellipsis included, is never longer than
+    `limit`.
+    """
+    if len(text) <= limit:
+        return None
+    ellipsis = "\N{HORIZONTAL ELLIPSIS}"
+    # i + 3 <= limit keeps text[: i + 1] + " …" within the limit.
+    for i in range(min(limit - 3, len(text) - 2), -1, -1):
+        if text[i] in ".!?" and text[i + 1] == " ":
+            return f"{text[: i + 1]} {ellipsis}"
+    for j in range(limit - 1, 0, -1):
+        if text[j] == " ":
+            return f"{text[:j].rstrip()}{ellipsis}"
+    return f"{text[: limit - 1]}{ellipsis}"
+
+
+def description_mode(vulnerability: Vulnerability, max_chars: int) -> str | None:
+    """`verbatim`, `truncated`, or `None` when there is no description (story 6.2).
+
+    Measured on the text the reader sees (`_summary`), so it and the renderer
+    can never disagree.
+    """
+    if not vulnerability.descriptions:
+        return None
+    return (
+        "truncated"
+        if cut_description(_summary(vulnerability), max_chars) is not None
+        else "verbatim"
+    )
+
+
+def _provenance_code_part(impact: Classification) -> str:
+    if impact.source is ImpactSource.KEV_CWE:
+        return f"KEV {impact.evidence}"
+    if impact.source is ImpactSource.KEV_NAME:
+        return "KEV name"
+    if impact.source is ImpactSource.LLM:
+        return "AI"  # story 6.3
+    return "none"
+
+
+def _provenance(entry: FeedEntry, cut: str | None) -> str | None:
+    """The last block of a single item: where the code and the text came from.
+
+    The code part comes from the stored values only; the text part names the
+    source of the description shown at render time and whether it was cut
+    (story 6.2, open question 6: render-time source name). `None` on rows
+    older than the impact columns.
+    """
+    if entry.impact is None:
+        return None
+    dot = " \N{MIDDLE DOT} "
+    code_part = _provenance_code_part(entry.impact)
+    descriptions = entry.vulnerability.descriptions
+    if not descriptions:
+        text = f"code {code_part}"
+    else:
+        source = descriptions[0].source
+        name = _SOURCE_NAMES.get(source, source)
+        truncated = ", truncated" if cut is not None else ""
+        text = f"code {code_part}{dot}text {name}{truncated}"
+    return f"<p>{_field('Provenance', _h(text))}</p>"
+
+
 # --- HTML ------------------------------------------------------------------------
 # RSS 2.0 `description` is entity-encoded HTML. Every value goes through `_h`,
 # so source text shows literally (`<b>` stays text) and cannot inject markup;
@@ -407,7 +498,7 @@ def _references(vulnerability: Vulnerability) -> str | None:
     return "\n".join(["<p><b>References:</b></p>", "<ul>", *items, "</ul>"])
 
 
-def _description(entry: FeedEntry, records: Sequence[RecordRef]) -> str:
+def _description(entry: FeedEntry, records: Sequence[RecordRef], max_chars: int) -> str:
     """The item body: an HTML fragment, one fact per line.
 
     The first `<p>` holds what a reader must see even when the description is
@@ -415,9 +506,14 @@ def _description(entry: FeedEntry, records: Sequence[RecordRef]) -> str:
     characters and appears to keep only the first block-level elements —
     consistent with H1/H2, inferred from a local replay and the ~208-character
     2026-11-19 posts, not measured against Slack): the facts line, the matched
-    products and the full description, never cut here.
+    products and the description, cut at a sentence boundary when longer than
+    `max_chars` (story 6.2). The full text then follows under `Full
+    description:` right after the affected products, and a single item ends
+    with the provenance line.
     """
     vulnerability = entry.vulnerability
+    shown = _summary(vulnerability)
+    cut = cut_description(shown, max_chars)
     ids_lines = [
         _field("IDs", _h(_ids(vulnerability))),
         _field("CVSS", _h(_cvss(vulnerability))),
@@ -432,17 +528,24 @@ def _description(entry: FeedEntry, records: Sequence[RecordRef]) -> str:
             [
                 _h(_facts(entry)),
                 _field("Matched", _h(_matched(entry))),
-                _field("Description", _h(_summary(vulnerability))),
+                _field("Description", _h(cut if cut is not None else shown)),
             ]
         )
         + "</p>",
         f"<p>{_field('Affected', _h(_affected(vulnerability)))}</p>",
+    ]
+    if cut is not None:
+        blocks.append(f"<p>{_field('Full description', _h(shown))}</p>")
+    blocks += [
         "<p>" + "<br/>\n".join(ids_lines) + "</p>",
         f"<p>{_field('Sources', _sources(records))}</p>",
     ]
     references = _references(vulnerability)
     if references is not None:
         blocks.append(references)
+    provenance = _provenance(entry, cut)
+    if provenance is not None:
+        blocks.append(provenance)
     return "\n".join(blocks)
 
 
@@ -452,14 +555,16 @@ def _text(parent: ET.Element, tag: str, value: str) -> ET.Element:
     return element
 
 
-def _item(channel: ET.Element, entry: FeedEntry, endpoint: Endpoint) -> None:
+def _item(
+    channel: ET.Element, entry: FeedEntry, endpoint: Endpoint, max_chars: int
+) -> None:
     records = _ordered_records(entry.vulnerability)
     item = ET.SubElement(channel, "item")
     _text(item, "title", _title(entry, endpoint))
     link = _link(records)
     if link is not None:
         _text(item, "link", link)
-    _text(item, "description", _description(entry, records))
+    _text(item, "description", _description(entry, records, max_chars))
     guid = _text(item, "guid", entry.guid)
     guid.set("isPermaLink", "false")
     _text(item, "pubDate", _rfc822(entry.published_at))
@@ -658,7 +763,12 @@ def _group_item(channel: ET.Element, group: _Group, endpoint: Endpoint) -> None:
     _text(item, "pubDate", _rfc822(group.members[0].published_at))
 
 
-def render_feed(endpoint: Endpoint, entries: Sequence[FeedEntry]) -> bytes:
+def render_feed(
+    endpoint: Endpoint,
+    entries: Sequence[FeedEntry],
+    *,
+    description_max_chars: int = DEFAULT_DESCRIPTION_MAX_CHARS,
+) -> bytes:
     """The RSS 2.0 document of `endpoint`; `entries` come newest first."""
     root = ET.Element("rss", version="2.0")
     channel = ET.SubElement(root, "channel")
@@ -678,5 +788,5 @@ def render_feed(endpoint: Endpoint, entries: Sequence[FeedEntry]) -> bytes:
         if isinstance(item, _Group):
             _group_item(channel, item, endpoint)
         else:
-            _item(channel, item, endpoint)
+            _item(channel, item, endpoint, description_max_chars)
     return ET.tostring(root, encoding="utf-8", xml_declaration=True)

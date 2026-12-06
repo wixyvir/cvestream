@@ -42,6 +42,7 @@ from cvestream.pipeline.render import (
     render_feed,
 )
 from cvestream.pipeline.summary import log_summary, summarize
+from cvestream.settings import DEFAULT_DESCRIPTION_MAX_CHARS
 from cvestream.sources.base import FetchResult
 from cvestream.state.db import State
 from cvestream.state.repository import StoredFeed
@@ -121,6 +122,8 @@ def run(
     snapshot: ConfigSnapshot,
     batches: Sequence[SourceBatch],
     clock: Clock,
+    *,
+    description_max_chars: int = DEFAULT_DESCRIPTION_MAX_CHARS,
 ) -> RunResult:
     """Apply `batches` and decide what each enabled endpoint publishes now."""
     started = time.monotonic()
@@ -260,10 +263,13 @@ def run(
                     vulnerability=vulnerabilities[p.vulnerability_id],
                     is_fresh=p.is_fresh,
                     group_guid=p.group_guid,
+                    impact=p.impact,
                 )
                 for p in publications.get(endpoint.id, [])
             ]
-            xml = render_feed(endpoint, entries)
+            xml = render_feed(
+                endpoint, entries, description_max_chars=description_max_chars
+            )
             etag = etag_of(xml)
             old = previous.get(endpoint.id)
             changed_at = old.changed_at if old is not None and old.etag == etag else now
@@ -329,6 +335,8 @@ def cycle(
     snapshot: ConfigSnapshot,
     outcomes: Sequence[SourceOutcome],
     clock: Clock,
+    *,
+    description_max_chars: int = DEFAULT_DESCRIPTION_MAX_CHARS,
 ) -> CycleResult:
     """One pipeline cycle: reload the config, run, log `cycle.summary`."""
     started = time.monotonic()
@@ -336,7 +344,9 @@ def cycle(
     batches = [
         SourceBatch(o.source, o.result) for o in outcomes if o.result is not None
     ]
-    result = run(state, snapshot, batches, clock)
+    result = run(
+        state, snapshot, batches, clock, description_max_chars=description_max_chars
+    )
     duration_ms = round((time.monotonic() - started) * 1000)
     log_summary(summarize(outcomes, snapshot, result, duration_ms))
     return CycleResult(snapshot=snapshot, run=result)

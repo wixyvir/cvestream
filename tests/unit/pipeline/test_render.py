@@ -8,6 +8,12 @@ from pathlib import Path
 import pytest
 import respx
 
+from cvestream.domain.classification import (
+    NO_CODE,
+    Classification,
+    ImpactCode,
+    ImpactSource,
+)
 from cvestream.domain.endpoint import Endpoint, ProductEntry
 from cvestream.domain.matcher import PassThrough, match
 from cvestream.domain.model import (
@@ -29,6 +35,8 @@ from cvestream.pipeline.render import (
     SLACK_PREVIEW_CHARS,
     FeedEntry,
     count_items,
+    cut_description,
+    description_mode,
     etag_of,
     render_feed,
 )
@@ -814,10 +822,17 @@ def test_the_first_paragraph_holds_facts_matched_and_description() -> None:
 def test_a_description_longer_than_the_budget_appears_in_full() -> None:
     long_text = "word " * 200  # 1000 chars, longer than SLACK_PREVIEW_CHARS
     vulnerability = replace(_full_vulnerability(), descriptions=(_sourced(long_text),))
-    body = _html(_entry(vulnerability=vulnerability))
-    # `_summary` collapses whitespace: 200 words, all of them, never cut
+    entry = _entry(vulnerability=vulnerability)
+    body = _html(entry)
+    # story 6.2: the first <p> is cut, the full text follows under
+    # `Full description:` (the preview length assertion stays)
+    full = " ".join(["word"] * 200)
+    assert f"<p><b>Full description:</b> {full}</p>" in body
     assert " ".join(["word"] * 200) in html.unescape(_TAG.sub("", body))
-    assert len(_preview(_entry(vulnerability=vulnerability))) == SLACK_PREVIEW_CHARS
+    assert len(_preview(entry)) == SLACK_PREVIEW_CHARS
+    first_block = body.split("</p>")[0]
+    assert "\N{HORIZONTAL ELLIPSIS}" in first_block
+    assert full not in first_block
 
 
 async def _no_sleep(_delay: float) -> None:
@@ -882,6 +897,28 @@ async def test_the_tomcat_fixture_fits_the_slack_preview_window(
     assert "exploited: no" in preview
     assert "Matched: tomcat" in preview
     assert description[:40] in preview
+
+    # story 6.2 (AC 7): the 763-char description is cut at the last sentence end
+    # that fits the default 350: the first <p> ends with "… Apache Tomcat. …"
+    # and the full text follows under `Full description:`.
+    body = _html(entry)
+    first_block = body.split("</p>")[0]
+    assert first_block.endswith(
+        "vulnerability in the EncryptInterceptor of Apache Tomcat."
+        " \N{HORIZONTAL ELLIPSIS}"
+    )
+    assert f"<p><b>Full description:</b> {description}</p>" in body
+    # with the longest code (AUTH-BYPASS) in the facts line, the whole first
+    # <p> still fits in Slack's preview window
+    coded = replace(
+        entry,
+        impact=Classification(ImpactCode.AUTH_BYPASS, ImpactSource.KEV_CWE, "CWE-287"),
+    )
+    coded_body = _html(coded)
+    coded_first = coded_body.split("</p>")[0]
+    coded_plain = html.unescape(_TAG.sub("", coded_first))
+    assert coded_plain.startswith(f"critical{DOT}AUTH-BYPASS{DOT}CVSS 9.1")
+    assert len(coded_plain) <= SLACK_PREVIEW_CHARS
 
 
 # --- story 5.1: title markers (AC 4, 5) ---
@@ -1404,3 +1441,135 @@ def test_the_five_member_golden_group_fits_the_slack_preview_window() -> None:
     preview = text[:SLACK_PREVIEW_CHARS]
     for member in _five_member_burst():
         assert member.primary_id in preview
+
+
+# --- story 6.2: impact code in the facts line, truncation, provenance (FR-28/30/31) ---
+
+_KEV_CWE_RCE = Classification(ImpactCode.RCE, ImpactSource.KEV_CWE, "CWE-94")
+_KEV_NAME_PRIVESC = Classification(
+    ImpactCode.PRIVESC, ImpactSource.KEV_NAME, "privilege escalation"
+)
+
+
+def test_the_facts_line_shows_the_stored_code() -> None:
+    lines = _lines(_entry(impact=_KEV_CWE_RCE))
+    assert lines[0] == (
+        f"high{DOT}RCE{DOT}CVSS 8.1{DOT}exploited: yes{DOT}published 2026-10-20"
+        f"{DOT}updated 2026-10-26"
+    )
+
+
+def test_a_null_impact_keeps_the_facts_line_byte_identical() -> None:
+    lines = _lines(_entry(impact=None))
+    assert lines[0] == (
+        f"high{DOT}CVSS 8.1{DOT}exploited: yes{DOT}published 2026-10-20"
+        f"{DOT}updated 2026-10-26"
+    )
+    assert not any(line_.startswith("Provenance") for line_ in lines)
+
+
+def test_the_none_source_shows_no_code_but_a_provenance_line() -> None:
+    lines = _lines(_entry(impact=NO_CODE))
+    assert lines[0].startswith(f"high{DOT}CVSS 8.1{DOT}")
+    assert lines[-1] == "Provenance: code none \N{MIDDLE DOT} text EUVD"
+
+
+@pytest.mark.parametrize(
+    ("text", "limit", "expected"),
+    [
+        ("12345678", 8, None),  # fits exactly at the limit
+        ("short", 100, None),
+        ("aaaa. bbbb", 7, "aaaa. \N{HORIZONTAL ELLIPSIS}"),  # sentence end
+        ("Wow! Really? Yes.", 10, "Wow! \N{HORIZONTAL ELLIPSIS}"),
+        ("Really? Yes.", 10, "Really? \N{HORIZONTAL ELLIPSIS}"),
+        ("aaa bbb. ccc", 8, "aaa\N{HORIZONTAL ELLIPSIS}"),  # word boundary
+        ("12.1 x", 5, "12.1\N{HORIZONTAL ELLIPSIS}"),  # '.' not followed by a space
+        ("aaaaaa", 3, "aa\N{HORIZONTAL ELLIPSIS}"),  # no space at all: hard cut
+    ],
+)
+def test_cut_description_cases(text: str, limit: int, expected: str | None) -> None:
+    assert cut_description(text, limit) == expected
+
+
+def test_cut_description_never_exceeds_the_limit() -> None:
+    sentence = (
+        "Reliance on obfuscation or encryption of Security-Relevant inputs without "
+        "integrity checking. This issue affects Apache Tomcat: from 11.0.0-M1 "
+        "through 11.0.27. Users are recommended to upgrade to version 11.0.29, "
+        "which fixes the issue. Note: Tomcat 11.0.28 was not released. "
+    )
+    text = sentence * 4  # longer than 400 chars
+    for limit in range(100, 401):
+        cut = cut_description(text, limit)
+        assert cut is not None
+        assert len(cut) <= limit
+        assert cut.endswith("\N{HORIZONTAL ELLIPSIS}")
+
+
+def test_description_mode() -> None:
+    short = _full_vulnerability()
+    assert description_mode(short, 350) == "verbatim"
+    long = replace(short, descriptions=(_sourced("word " * 200),))
+    assert description_mode(long, 350) == "truncated"
+    assert description_mode(long, 100) == "truncated"
+    assert description_mode(_bare().vulnerability, 350) is None
+
+
+def test_a_short_description_is_byte_identical_and_has_no_full_block() -> None:
+    entry = _entry(impact=_KEV_CWE_RCE)
+    body = _html(entry)
+    assert "<b>Description:</b> First description with lines" in body
+    assert "Full description:" not in body
+    # the provenance line still follows the facts line of the same <p>? no:
+    # it is its own last block
+    assert body.split("</p>")[0].count("<p>") == 1
+    assert body.rstrip().endswith(
+        "<b>Provenance:</b> code KEV CWE-94 \N{MIDDLE DOT} text EUVD</p>"
+    )
+
+
+def test_the_provenance_line_with_a_truncated_description() -> None:
+    long_text = "word " * 200
+    vulnerability = replace(_full_vulnerability(), descriptions=(_sourced(long_text),))
+    lines = _lines(_entry(vulnerability=vulnerability, impact=_KEV_CWE_RCE))
+    assert lines[-1] == (f"Provenance: code KEV CWE-94{DOT}text EUVD, truncated")
+
+
+def test_the_provenance_line_names_the_shown_description_source() -> None:
+    vulnerability = replace(
+        _full_vulnerability(),
+        descriptions=(_sourced("A CISA KEV description", "cisa_kev"),),
+    )
+    lines = _lines(_entry(vulnerability=vulnerability, impact=_KEV_NAME_PRIVESC))
+    assert lines[-1] == f"Provenance: code KEV name{DOT}text CISA KEV"
+
+
+def test_the_provenance_line_without_any_description() -> None:
+    lines = _lines(_entry(vulnerability=_bare().vulnerability, impact=NO_CODE))
+    assert lines[-1] == "Provenance: code none"
+
+
+def test_an_unknown_source_name_is_shown_raw() -> None:
+    vulnerability = replace(
+        _full_vulnerability(),
+        descriptions=(_sourced("A description", "custom-source"),),
+    )
+    lines = _lines(_entry(vulnerability=vulnerability, impact=NO_CODE))
+    assert lines[-1] == f"Provenance: code none{DOT}text custom-source"
+
+
+def test_group_items_carry_no_code_no_truncation_and_no_provenance() -> None:
+    members = [replace(m, impact=_KEV_CWE_RCE) for m in _five_member_burst()]
+    item = _group_item(members)
+    description = item.findtext("description") or ""
+    assert "Provenance" not in description
+    assert "RCE" not in description
+    # the golden body is byte-identical to the one without impact
+    assert description == (_group_item(_five_member_burst())).findtext("description")
+
+
+def test_truncation_and_provenance_are_deterministic() -> None:
+    long_text = "word " * 200
+    vulnerability = replace(_full_vulnerability(), descriptions=(_sourced(long_text),))
+    entry = _entry(vulnerability=vulnerability, impact=_KEV_CWE_RCE)
+    assert render_feed(ENDPOINT, [entry]) == render_feed(ENDPOINT, [entry])
