@@ -165,6 +165,76 @@ async def test_missing_or_odd_ransomware_flag_is_unknown(
 
 
 @pytest.mark.anyio
+async def test_cwes_are_kept_with_their_source(
+    respx_mock: respx.MockRouter,
+    make_adapter: Callable[[], tuple[CisaKevAdapter, HttpClient]],
+    fake_clock: FakeClock,
+) -> None:
+    _serve(respx_mock, FIXTURE.read_bytes())
+    adapter, http = make_adapter()
+    async with http:
+        result = await adapter.fetch(None)
+    assert result.skipped == 0
+    now = fake_clock.now()
+    cwes = {r.record_id: r.cwes for r in result.records}
+    assert cwes == {
+        "CVE-2026-114625": Sourced(("CWE-89",), "cisa_kev", now),
+        "CVE-2021-22555": Sourced(("CWE-787",), "cisa_kev", now),
+        "CVE-2023-3519": Sourced(("CWE-94",), "cisa_kev", now),
+        "CVE-2020-1472": Sourced(("CWE-330",), "cisa_kev", now),
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("edit", "expected"),
+    [
+        ("absent", None),
+        ("none", None),
+        ("empty", None),
+        ("not-a-list", None),
+        ("placeholders-only", None),
+        ("mixed", ("CWE-79", "CWE-94")),
+    ],
+)
+async def test_missing_empty_or_odd_cwes_are_none(
+    respx_mock: respx.MockRouter,
+    make_adapter: Callable[[], tuple[CisaKevAdapter, HttpClient]],
+    edit: str,
+    expected: tuple[str, ...] | None,
+) -> None:
+    catalog = _catalog()
+    entry = catalog["vulnerabilities"][0]
+    if edit == "absent":
+        entry.pop("cwes", None)
+    elif edit == "none":
+        entry["cwes"] = None
+    elif edit == "empty":
+        entry["cwes"] = []
+    elif edit == "not-a-list":
+        entry["cwes"] = "CWE-79"
+    elif edit == "placeholders-only":
+        entry["cwes"] = ["NVD-CWE-noinfo", "NVD-CWE-Other", 7]
+    else:
+        entry["cwes"] = [" cwe-79 ", "CWE-79", "NVD-CWE-noinfo", 7, "cwe-94"]
+    _serve(respx_mock, catalog)
+    adapter, http = make_adapter()
+    async with http:
+        result = await adapter.fetch(None)
+    # the entry is still emitted and never skipped because of `cwes`
+    assert len(result.records) == 4
+    assert result.skipped == 0
+    record = result.records[0]
+    assert record.record_id == "CVE-2026-114625"
+    if expected is None:
+        assert record.cwes is None
+    else:
+        assert record.cwes is not None
+        assert record.cwes.value == expected
+        assert record.cwes.source == "cisa_kev"
+
+
+@pytest.mark.anyio
 async def test_next_cursor_is_the_catalog_version(
     respx_mock: respx.MockRouter,
     make_adapter: Callable[[], tuple[CisaKevAdapter, HttpClient]],
@@ -375,3 +445,5 @@ async def test_live_cisa_kev_catalogue_matches_the_recorded_shape() -> None:
         assert record.kev[0].value.catalog is KevCatalog.CISA_KEV
     assert any(r.kev[0].value.known_ransomware_use is True for r in result.records)
     assert result.next_cursor is not None
+    # `cwes` is still a list on most entries of the live catalogue
+    assert sum(r.cwes is not None for r in result.records) > 0.9 * len(result.records)

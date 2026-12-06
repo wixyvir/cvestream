@@ -329,6 +329,18 @@ def test_build_vulnerability_keeps_every_value() -> None:
     assert [t.source for t in vulnerability.titles] == ["euvd"]
 
 
+def test_build_vulnerability_keeps_the_cwes_in_record_order() -> None:
+    # Records are ordered by (source, record_id): cisa_kev before euvd.
+    cisa = replace(_cisa(), cwes=Sourced(("CWE-94",), "cisa_kev", NOW))
+    euvd = replace(_euvd(), cwes=Sourced(("CWE-200",), "euvd", NOW))
+    records = [normalize(r) for r in (euvd, cisa)]
+    vulnerability = build_vulnerability([n for n in records if n is not None])
+    assert vulnerability.cwes == (
+        Sourced(("CWE-94",), "cisa_kev", NOW),
+        Sourced(("CWE-200",), "euvd", NOW),
+    )
+
+
 def test_a_vulnerability_without_source_dates_has_none() -> None:
     normalized = normalize(_cisa())
     assert normalized is not None
