@@ -13,12 +13,14 @@ from packaging.version import Version
 from structlog.testing import capture_logs
 
 from cvestream.clock import SystemClock
+from cvestream.domain import matcher
 from cvestream.domain.endpoint import Endpoint, ProductEntry
 from cvestream.domain.matcher import match
 from cvestream.domain.model import CvssScore, Sourced
 from cvestream.http import HttpClient
 from cvestream.pipeline.correlate import build_vulnerability, merge_keys
 from cvestream.pipeline.normalize import normalize
+from cvestream.sources import cert_eu
 from cvestream.sources.base import (
     FetchResult,
     SourceAdapter,
@@ -114,6 +116,11 @@ async def _fetch(make_adapter: MakeAdapter, cursor: str | None) -> FetchResult:
 def test_adapter_satisfies_the_protocol(fake_clock: FakeClock) -> None:
     adapter: SourceAdapter = CertEuAdapter(HttpClient(), fake_clock)
     assert adapter.name == "cert_eu"
+
+
+def test_the_source_name_matches_the_early_warning_source() -> None:
+    # `domain` cannot import `sources`, so the constant is checked here (story 6.1).
+    assert cert_eu.NAME == matcher.EARLY_WARNING_SOURCE
 
 
 # --- 1, 2: one record per CVE, field mapping --------------------------------------
@@ -446,8 +453,10 @@ async def test_stated_score_of_a_single_cve_advisory(
     record = (await _fetch(make_adapter, None)).records[0]
     assert record.record_id == "2026-019:CVE-2026-110264"
     assert record.scores == _stated_score(10.0)
-    assert record.scores[0].value.version is None
-    assert record.scores[0].value.vector is None
+    score = record.scores[0]
+    assert score.value is not None
+    assert score.value.version is None
+    assert score.value.vector is None
 
 
 @pytest.mark.anyio
@@ -509,60 +518,82 @@ async def _stated_by_cve(
     ("lines", "expected"),
     [
         (
-            ("The vulnerabilities **CVE-2026-110264** and **CVE-2026-1234**, with a "
-             "CVSS score of 9.8, are flaws.",),
+            (
+                "The vulnerabilities **CVE-2026-110264** and **CVE-2026-1234**, with a "
+                "CVSS score of 9.8, are flaws.",
+            ),
             {"CVE-2026-110264": (), "CVE-2026-1234": ()},
         ),
         (
-            ("The vulnerability **CVE-2026-110264**, with a CVSS score of 10, is "
-             "also quoted with a CVSS score of 9.8, in one line.",),
+            (
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 10, is "
+                "also quoted with a CVSS score of 9.8, in one line.",
+            ),
             {"CVE-2026-110264": ()},
         ),
         (
-            ("The vulnerability **CVE-2026-110264**, with a CVSS score of 10, is a "
-             "flaw.",
-             "The vulnerability **CVE-2026-110264**, with a CVSS score of 9.8, is "
-             "worse."),
+            (
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 10, is a "
+                "flaw.",
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 9.8, is "
+                "worse.",
+            ),
             {"CVE-2026-110264": ()},
         ),
         (
-            ("The vulnerability **CVE-2026-110264**, with a CVSS score of 10, is a "
-             "flaw.",
-             "The vulnerability **CVE-2026-110264**, with a CVSS score of 10, "
-             "really."),
+            (
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 10, is a "
+                "flaw.",
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 10, "
+                "really.",
+            ),
             {"CVE-2026-110264": _stated_score(10.0)},
         ),
         (
-            ("The vulnerabilities **CVE-2026-110264** and **CVE-2026-1234**, with a "
-             "CVSS score of 9.8, are flaws.",
-             "The vulnerability **CVE-2026-110264**, with a CVSS score of 10, is a "
-             "flaw."),
+            (
+                "The vulnerabilities **CVE-2026-110264** and **CVE-2026-1234**, with a "
+                "CVSS score of 9.8, are flaws.",
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 10, is a "
+                "flaw.",
+            ),
             {"CVE-2026-110264": _stated_score(10.0), "CVE-2026-1234": ()},
         ),
         (
-            ("The vulnerability **CVE-2026-110264**, with a CVSS score of 12, is a "
-             "flaw.",),
+            (
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 12, is a "
+                "flaw.",
+            ),
             {"CVE-2026-110264": ()},
         ),
         (
-            ("The vulnerability **CVE-2026-110264**, with a CVSS score of 100, is a "
-             "flaw.",
-             "The vulnerability **CVE-2026-110264**, with a CVSS score of 100."),
+            (
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 100, is a "
+                "flaw.",
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 100.",
+            ),
             {"CVE-2026-110264": ()},
         ),
         (
-            ("```", "The vulnerability **CVE-2026-110264**, with a CVSS score of "
-             "9.8, is a flaw.", "```"),
+            (
+                "```",
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of "
+                "9.8, is a flaw.",
+                "```",
+            ),
             {"CVE-2026-110264": ()},
         ),
         (
-            ("The vulnerability **CVE-2026-110264**, with a CVSS v3.1 score of 9.8, "
-             "is a flaw.",),
+            (
+                "The vulnerability **CVE-2026-110264**, with a CVSS v3.1 score of 9.8, "
+                "is a flaw.",
+            ),
             {"CVE-2026-110264": _stated_score(9.8)},
         ),
         (
-            ("The vulnerability **CVE-2026-110264**, with a cvss base score of 9.8, "
-             "is a flaw.",),
+            (
+                "The vulnerability **CVE-2026-110264**, with a cvss base score of 9.8, "
+                "is a flaw.",
+            ),
             {"CVE-2026-110264": _stated_score(9.8)},
         ),
         (
@@ -570,8 +601,10 @@ async def _stated_by_cve(
             {"CVE-2026-110264": _stated_score(10.0)},
         ),
         (
-            ("The vulnerability **CVE-2026-110264** is a flaw. It has a CVSS score "
-             "of 9.8.",),
+            (
+                "The vulnerability **CVE-2026-110264** is a flaw. It has a CVSS score "
+                "of 9.8.",
+            ),
             {"CVE-2026-110264": ()},
         ),
     ],

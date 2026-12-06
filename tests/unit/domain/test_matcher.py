@@ -29,12 +29,18 @@ def _endpoint(
     min_cvss: float | None = None,
     kev_only: bool = False,
     require_score: bool = False,
+    cert_eu_early_warning: bool = False,
 ) -> Endpoint:
     return Endpoint(
         id="team-a",
         name="Team A",
         products=entries,
-        rules=Rules(min_cvss=min_cvss, kev_only=kev_only, require_score=require_score),
+        rules=Rules(
+            min_cvss=min_cvss,
+            kev_only=kev_only,
+            require_score=require_score,
+            cert_eu_early_warning=cert_eu_early_warning,
+        ),
     )
 
 
@@ -968,6 +974,134 @@ def test_match_agrees_with_match_outcome(
         assert match(vulnerability, endpoint) is None
     else:
         assert match(vulnerability, endpoint) == outcome
+
+
+# --- cert_eu_early_warning (FR-29, story 6.1) --------------------------------------
+
+
+def test_cert_eu_unscored_kept_with_early_warning(
+    make_vulnerability: VulnerabilityFactory,
+) -> None:
+    vulnerability = make_vulnerability(
+        description="PHP flaw", record_sources=("cert_eu",), scores=[]
+    )
+    result = match_outcome(
+        vulnerability, _endpoint(PHP, require_score=True, cert_eu_early_warning=True)
+    )
+    assert isinstance(result, MatchResult)
+    assert result.labels == frozenset()
+
+
+def test_cert_eu_unscored_with_early_warning_passes_threshold_labelled(
+    make_vulnerability: VulnerabilityFactory,
+) -> None:
+    vulnerability = make_vulnerability(
+        description="PHP flaw", record_sources=("cert_eu",), scores=[]
+    )
+    result = match_outcome(
+        vulnerability,
+        _endpoint(PHP, require_score=True, min_cvss=7.0, cert_eu_early_warning=True),
+    )
+    assert isinstance(result, MatchResult)
+    assert result.labels == frozenset({PassThrough.SCORE_UNKNOWN})
+
+
+def test_cert_eu_stated_score_below_threshold_dropped(
+    make_vulnerability: VulnerabilityFactory,
+) -> None:
+    vulnerability = make_vulnerability(
+        description="PHP flaw", record_sources=("cert_eu",), scores=[5.0]
+    )
+    assert (
+        match_outcome(
+            vulnerability,
+            _endpoint(
+                PHP, require_score=True, min_cvss=7.0, cert_eu_early_warning=True
+            ),
+        )
+        is DropReason.MIN_CVSS
+    )
+
+
+def test_no_cert_eu_record_is_still_held_back(
+    make_vulnerability: VulnerabilityFactory,
+) -> None:
+    vulnerability = make_vulnerability(
+        description="PHP flaw", record_sources=("euvd",), scores=[]
+    )
+    assert (
+        match_outcome(
+            vulnerability,
+            _endpoint(PHP, require_score=True, cert_eu_early_warning=True),
+        )
+        is DropReason.REQUIRE_SCORE
+    )
+
+
+def test_merged_cert_eu_and_euvd_unscored_is_kept(
+    make_vulnerability: VulnerabilityFactory,
+) -> None:
+    vulnerability = make_vulnerability(
+        description="PHP flaw", record_sources=("euvd", "cert_eu"), scores=[None]
+    )
+    result = match_outcome(
+        vulnerability, _endpoint(PHP, require_score=True, cert_eu_early_warning=True)
+    )
+    assert isinstance(result, MatchResult)
+
+
+def test_early_warning_off_keeps_the_require_score_drop(
+    make_vulnerability: VulnerabilityFactory,
+) -> None:
+    vulnerability = make_vulnerability(
+        description="PHP flaw", record_sources=("cert_eu",), scores=[]
+    )
+    assert (
+        match_outcome(vulnerability, _endpoint(PHP, require_score=True))
+        is DropReason.REQUIRE_SCORE
+    )
+
+
+def test_early_warning_without_require_score_has_no_effect(
+    make_vulnerability: VulnerabilityFactory,
+) -> None:
+    vulnerability = make_vulnerability(
+        description="PHP flaw", record_sources=("cert_eu",), scores=[]
+    )
+    result = match_outcome(vulnerability, _endpoint(PHP, cert_eu_early_warning=True))
+    assert isinstance(result, MatchResult)
+
+
+def test_kev_only_still_wins_with_early_warning(
+    make_vulnerability: VulnerabilityFactory,
+) -> None:
+    vulnerability = make_vulnerability(
+        description="PHP flaw", record_sources=("cert_eu",), scores=[], kev=False
+    )
+    assert (
+        match_outcome(
+            vulnerability,
+            _endpoint(
+                PHP, kev_only=True, require_score=True, cert_eu_early_warning=True
+            ),
+        )
+        is DropReason.KEV_ONLY
+    )
+
+
+def test_early_warning_without_a_product_match_is_no_product(
+    make_vulnerability: VulnerabilityFactory,
+) -> None:
+    vulnerability = make_vulnerability(
+        description="redis flaw", record_sources=("cert_eu",), scores=[]
+    )
+    assert (
+        match_outcome(
+            vulnerability,
+            _endpoint(PHP, require_score=True, cert_eu_early_warning=True),
+        )
+        is DropReason.NO_PRODUCT
+    )
 
 
 # --- KEV only (FR-15) --------------------------------------------------------------

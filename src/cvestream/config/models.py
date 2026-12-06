@@ -244,6 +244,15 @@ class EndpointConfig(BaseModel):
             "per item; known-exploited vulnerabilities are never grouped."
         ),
     )
+    cert_eu_early_warning: bool = Field(
+        default=False,
+        description=(
+            "Exempt vulnerabilities that carry a CERT-EU advisory from "
+            "require_score, so CERT-EU's early warnings arrive before any "
+            "source scores them; product matching and min_cvss still apply. "
+            "No effect without require_score."
+        ),
+    )
     token: FeedToken = Field(
         repr=False,
         description=(
@@ -290,6 +299,7 @@ class EndpointConfig(BaseModel):
                 kev_only=self.kev_only,
                 require_score=self.require_score,
                 group_by_product=self.group_by_product,
+                cert_eu_early_warning=self.cert_eu_early_warning,
             ),
             enabled=self.enabled,
         )

@@ -21,6 +21,7 @@ def test_rules_default_to_no_filtering() -> None:
     assert rules.kev_only is False
     assert rules.require_score is False
     assert rules.group_by_product is False
+    assert rules.cert_eu_early_warning is False
 
 
 def test_endpoint_defaults_and_nesting() -> None:

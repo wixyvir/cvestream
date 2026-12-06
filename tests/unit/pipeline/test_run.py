@@ -111,8 +111,39 @@ def _kev(
     )
 
 
+def _cert_eu(
+    clock: FakeClock,
+    *,
+    cve: str = CVE,
+    score: float | None = None,
+    serial: str = "2026-018",
+) -> SourceRecord:
+    now = clock.now()
+    return SourceRecord(
+        source="cert_eu",
+        record_id=f"{serial}:{cve}",
+        observed_at=now,
+        aliases=(cve, f"CERT-EU-SA{serial}"),
+        title=Sourced("Critical Vulnerabilities in PHP", "cert_eu", now),
+        description=Sourced("A flaw", "cert_eu", now),
+        scores=(
+            (Sourced(CvssScore(score), "cert_eu", now),) if score is not None else ()
+        ),
+        affected=(
+            Sourced(
+                AffectedProduct("PHP 8.5 versions prior to 8.5.12"), "cert_eu", now
+            ),
+        ),
+        updated_at=START - timedelta(hours=1),
+    )
+
+
 def _batch(*records: SourceRecord, cursor: str | None = None) -> SourceBatch:
     return SourceBatch("euvd", FetchResult(records=records, next_cursor=cursor))
+
+
+def _cert_eu_batch(*records: SourceRecord) -> SourceBatch:
+    return SourceBatch("cert_eu", FetchResult(records=records, next_cursor=None))
 
 
 def _kinds(result: RunResult) -> list[tuple[str, str]]:
@@ -1235,3 +1266,42 @@ def test_an_already_published_vulnerability_is_not_held_back(
     assert second.held_back == {"team-php": 0}
     # The item is still in the feed: the rule held nothing back.
     assert second.feeds["team-php"].item_count == 1
+
+
+# --- CERT-EU early warning (FR-29, story 6.1) --------------------------------------
+
+
+def test_cert_eu_early_warning_reaches_a_require_score_endpoint(
+    state: State, fake_clock: FakeClock
+) -> None:
+    early = replace(
+        _endpoint("team-early"),
+        rules=Rules(require_score=True, cert_eu_early_warning=True),
+    )
+    strict = replace(_endpoint("team-strict"), rules=Rules(require_score=True))
+    snapshot = _snapshot(early, strict)
+    # Run 1: an unscored CERT-EU record publishes `new` on the opt-in endpoint
+    # and is counted in `held_back` on the other.
+    first = run(state, snapshot, [_cert_eu_batch(_cert_eu(fake_clock))], fake_clock)
+    assert _kinds(first) == [("team-early", "new")]
+    assert first.held_back == {"team-early": 0, "team-strict": 1}
+    # Run 2: EUVD scores the same CVE at 9.8. The opt-in endpoint sees a band
+    # rise (unknown -> critical), the other publishes `new`.
+    fake_clock.advance(timedelta(minutes=15))
+    second = run(state, snapshot, [_batch(_euvd(fake_clock, score=9.8))], fake_clock)
+    assert _kinds(second) == [("team-early", "band-critical"), ("team-strict", "new")]
+    assert {d.guid for d in second.decisions} == {
+        f"cvestream:team-early:{CVE}:band-critical",
+        f"cvestream:team-strict:{CVE}:new",
+    }
+
+
+def test_a_stated_cert_eu_score_lifts_require_score_without_the_opt_in(
+    state: State, fake_clock: FakeClock
+) -> None:
+    snapshot = _snapshot(replace(_endpoint(), rules=Rules(require_score=True)))
+    result = run(
+        state, snapshot, [_cert_eu_batch(_cert_eu(fake_clock, score=9.8))], fake_clock
+    )
+    assert _kinds(result) == [("team-php", "new")]
+    assert result.held_back == {"team-php": 0}

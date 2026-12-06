@@ -32,6 +32,9 @@ class Rules:
     require_score: bool = False
     # Group a same-product burst of one run into one feed item (story 5.2).
     group_by_product: bool = False
+    # A vulnerability with a `cert_eu` record is exempt from `require_score`
+    # (story 6.1, FR-29).
+    cert_eu_early_warning: bool = False
 
 
 @dataclass(frozen=True, slots=True)

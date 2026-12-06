@@ -15,7 +15,8 @@ true matches only an affected product whose whole name equals its name or an
 alias: vendor names and the description are never used for matching. Titles are
 never searched. Exclusion terms are looked for in both. `match_outcome()` tells
 the caller why a vulnerability was dropped, so the pipeline can count what
-`require_score` held back.
+`require_score` held back. An endpoint's `cert_eu_early_warning` exempts a
+vulnerability carrying a CERT-EU record from `require_score` (story 6.1).
 """
 
 import re
@@ -27,6 +28,9 @@ from cvestream.domain.endpoint import Endpoint, ProductEntry
 from cvestream.domain.model import AffectedProduct, Vulnerability
 from cvestream.domain.severity import max_score
 from cvestream.domain.version import parse_range
+
+# Must equal `sources.cert_eu.NAME` (checked by a test; `domain` cannot import it).
+EARLY_WARNING_SOURCE = "cert_eu"
 
 
 class PassThrough(StrEnum):
@@ -199,8 +203,18 @@ def match_outcome(
     if rules.kev_only and not vulnerability.is_known_exploited:
         return DropReason.KEV_ONLY
     score = max_score(vulnerability.scores)
-    # Opt-out of FR-25 for scores: an exploited vulnerability is never silenced.
-    if rules.require_score and score is None and not vulnerability.is_known_exploited:
+    early_warning = rules.cert_eu_early_warning and any(
+        r.source == EARLY_WARNING_SOURCE for r in vulnerability.records
+    )
+    # Opt-out of FR-25 for scores: an exploited vulnerability is never silenced,
+    # and an early-warning endpoint keeps CERT-EU advisories that state no
+    # score (FR-29).
+    if (
+        rules.require_score
+        and score is None
+        and not vulnerability.is_known_exploited
+        and not early_warning
+    ):
         return DropReason.REQUIRE_SCORE
     labels: set[PassThrough] = set()
     if rules.min_cvss is not None:

@@ -8,6 +8,7 @@ from cvestream.domain.model import (
     CvssScore,
     KevCatalog,
     KevEntry,
+    RecordRef,
     Sourced,
     Vulnerability,
 )
@@ -47,9 +48,13 @@ def make_vulnerability() -> VulnerabilityFactory:
         kev: bool = False,
         kev_catalog: KevCatalog = KevCatalog.CISA_KEV,
         published_at: datetime | None = None,
+        record_sources: Iterable[str] = (),
     ) -> Vulnerability:
         return Vulnerability(
             primary_id=primary_id,
+            records=tuple(
+                RecordRef(source, f"{source}:1") for source in record_sources
+            ),
             published_at=published_at,
             aliases=frozenset({primary_id, *aliases}),
             titles=(
