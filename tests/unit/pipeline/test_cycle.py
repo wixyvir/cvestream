@@ -206,6 +206,15 @@ def test_a_cycle_logs_exactly_one_summary_with_a_failed_source(
     assert summary["score_unknown"] == 0
     assert summary["versions_unknown"] == 0
     assert summary["held_back"] == {}
+    # story 6.2: the run's decision has no KEV data (none) and a short
+    # description (verbatim)
+    assert summary["classification"] == {
+        "kev_cwe": 0,
+        "kev_name": 0,
+        "llm": 0,
+        "none": 1,
+    }
+    assert summary["description"] == {"verbatim": 1, "truncated": 0}
     assert summary["count"] == 1
     assert isinstance(summary["duration_ms"], int)
     assert result.snapshot is snapshot

@@ -38,6 +38,7 @@ from cvestream.pipeline.render import (
     FeedEntry,
     RenderedFeed,
     count_items,
+    description_mode,
     etag_of,
     render_feed,
 )
@@ -73,6 +74,10 @@ class RunResult:
     # Per enabled endpoint with require_score: not-yet-published vulnerabilities
     # it held back.
     held_back: Mapping[str, int]
+    # Description modes of the run's decisions rendered as single items (story
+    # 6.2): `verbatim` / `truncated`, zeros included. Group members and
+    # decisions without any description are not counted.
+    description: Mapping[str, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -130,6 +135,7 @@ def run(
     now = clock.now()
     decided: list[PublicationDecision] = []
     feeds: dict[str, RenderedFeed] = {}
+    description = {"verbatim": 0, "truncated": 0}
     with state.transaction() as repository:
         correlation = correlate(
             repository,
@@ -227,6 +233,14 @@ def run(
                     vulnerability_id, decision, now, group_guid=group_guid
                 )
                 decided.append(decision)
+                # Counted only for decisions rendered as single items, and only
+                # when there is a description (story 6.2, AC 10).
+                if group_guid is None:
+                    mode = description_mode(
+                        vulnerabilities[vulnerability_id], description_max_chars
+                    )
+                    if mode is not None:
+                        description[mode] += 1
                 fields: dict[str, object] = {
                     "endpoint_id": decision.endpoint_id,
                     "vuln_id": decision.primary_id,
@@ -296,6 +310,7 @@ def run(
         touched=len(correlation.touched),
         feeds=MappingProxyType(feeds),
         held_back=MappingProxyType(held_back),
+        description=MappingProxyType(description),
     )
     log.info(
         "pipeline.completed",

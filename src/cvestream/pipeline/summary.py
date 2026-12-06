@@ -2,8 +2,9 @@
 
 One per cycle: the result of every source of the cycle, the number published
 per enabled endpoint (zero included), how many published items were let
-through on unknown data (recall over volume, FR-25), and what an endpoint's
-`require_score` held back.
+through on unknown data (recall over volume, FR-25), what an endpoint's
+`require_score` held back, and — story 6.2 — the impact-code sources of the
+run's decisions and the description modes of its single items.
 """
 
 from collections.abc import Mapping, Sequence
@@ -13,6 +14,7 @@ from typing import TYPE_CHECKING, Literal
 import structlog
 
 from cvestream.config.provider import ConfigSnapshot
+from cvestream.domain.classification import ImpactSource
 from cvestream.domain.matcher import PassThrough
 
 if TYPE_CHECKING:
@@ -43,6 +45,11 @@ class CycleSummary:
     # Per enabled endpoint with require_score: not-yet-published vulnerabilities
     # it held back.
     held_back: Mapping[str, int]
+    # Impact-code sources over every decision of the run, group members
+    # included, every key present (`llm` stays 0 until story 6.3).
+    classification: Mapping[str, int]
+    # Description modes over the run's decisions rendered as single items.
+    description: Mapping[str, int]
     duration_ms: int
 
 
@@ -68,6 +75,9 @@ def summarize(
     published = {e.id: 0 for e in snapshot.endpoints if e.enabled}
     for decision in result.decisions:
         published[decision.endpoint_id] = published.get(decision.endpoint_id, 0) + 1
+    classification = {source.value: 0 for source in ImpactSource}
+    for decision in result.decisions:
+        classification[decision.impact.source.value] += 1
     return CycleSummary(
         sources=sources,
         published=published,
@@ -78,6 +88,8 @@ def summarize(
             PassThrough.VERSIONS_UNKNOWN in d.labels for d in result.decisions
         ),
         held_back=result.held_back,
+        classification=classification,
+        description=dict(result.description),
         duration_ms=duration_ms,
     )
 
@@ -102,6 +114,8 @@ def log_summary(summary: CycleSummary) -> None:
         score_unknown=summary.score_unknown,
         versions_unknown=summary.versions_unknown,
         held_back=dict(summary.held_back),
+        classification=dict(summary.classification),
+        description=dict(summary.description),
         count=sum(summary.published.values()),
         duration_ms=summary.duration_ms,
     )
