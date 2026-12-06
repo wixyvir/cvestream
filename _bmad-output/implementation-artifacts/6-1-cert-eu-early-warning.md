@@ -4,7 +4,7 @@ baseline_commit: d84cd7a
 
 # Story 6.1: CERT-EU early warning
 
-Status: ready-for-dev
+Status: review
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 <!-- Created from the sprint change proposal 2026-12-06 (epic 6, enrichment), FR-29. -->
@@ -67,48 +67,48 @@ Comes from the party-mode session of 2026-12-06 (`_bmad-output/planning-artifact
 
 ## Tasks / Subtasks
 
-- [ ] **Task 1: Stated-score parser in the adapter** (AC: 1, 2)
-  - [ ] 1.1 In `src/cvestream/sources/cert_eu.py`, add the module-level regexes (see "Parser design"): `_SCORE_PHRASE` and `_SENTENCE_END`.
-  - [ ] 1.2 Add `_stated_scores(markdown: str) -> dict[str, float]`: walk the lines outside fenced code (reuse `_FENCE` the way `_section()` does), split each line into sentences, keep the sentences with exactly one distinct CVE (`_cve_ids()`) and exactly one score phrase, then resolve conflicts per CVE. Return only the CVEs with one agreed value in 0 to 10, rounded with `round(value, 1)`.
-  - [ ] 1.3 In `_records()`, compute `stated = _stated_scores(markdown)` once. Set `scores=(Sourced(CvssScore(stated[cve]), NAME, observed_at),)` when `cve is not None and cve in stated`, and `()` otherwise. Import `CvssScore` from `cvestream.domain.model`.
-  - [ ] 1.4 Update the module docstring's last bullet ("CERT-EU has no score field: `scores` is empty, never `0`.") to describe the stated score and the attribution rule.
+- [x] **Task 1: Stated-score parser in the adapter** (AC: 1, 2)
+  - [x] 1.1 In `src/cvestream/sources/cert_eu.py`, add the module-level regexes (see "Parser design"): `_SCORE_PHRASE` and `_SENTENCE_END`.
+  - [x] 1.2 Add `_stated_scores(markdown: str) -> dict[str, float]`: walk the lines outside fenced code (reuse `_FENCE` the way `_section()` does), split each line into sentences, keep the sentences with exactly one distinct CVE (`_cve_ids()`) and exactly one score phrase, then resolve conflicts per CVE. Return only the CVEs with one agreed value in 0 to 10, rounded with `round(value, 1)`.
+  - [x] 1.3 In `_records()`, compute `stated = _stated_scores(markdown)` once. Set `scores=(Sourced(CvssScore(stated[cve]), NAME, observed_at),)` when `cve is not None and cve in stated`, and `()` otherwise. Import `CvssScore` from `cvestream.domain.model`.
+  - [x] 1.4 Update the module docstring's last bullet ("CERT-EU has no score field: `scores` is empty, never `0`.") to describe the stated score and the attribution rule.
 
-- [ ] **Task 2: Domain rule and matcher** (AC: 3, 4)
-  - [ ] 2.1 `src/cvestream/domain/endpoint.py`: append `cert_eu_early_warning: bool = False` to `Rules`, after `group_by_product` (same order as the Valkey key layout in `architecture.md`), with a one-line comment: a vulnerability with a `cert_eu` record is exempt from `require_score`.
-  - [ ] 2.2 `src/cvestream/domain/matcher.py`: add a module constant `EARLY_WARNING_SOURCE = "cert_eu"`, with a comment saying it must equal `sources.cert_eu.NAME` (a test checks this, since `domain` cannot import `sources`). In `match_outcome()`, extend the `require_score` check (see "Matcher design"). Compute the score once, as today.
-  - [ ] 2.3 Add one sentence to the module docstring: an endpoint's `cert_eu_early_warning` exempts a vulnerability carrying a CERT-EU record from `require_score`.
-  - [ ] 2.4 Do not touch `_match_entry`, `affected_hits`, `ProductMatch`, `MatchResult`, `PassThrough` or `DropReason`.
+- [x] **Task 2: Domain rule and matcher** (AC: 3, 4)
+  - [x] 2.1 `src/cvestream/domain/endpoint.py`: append `cert_eu_early_warning: bool = False` to `Rules`, after `group_by_product` (same order as the Valkey key layout in `architecture.md`), with a one-line comment: a vulnerability with a `cert_eu` record is exempt from `require_score`.
+  - [x] 2.2 `src/cvestream/domain/matcher.py`: add a module constant `EARLY_WARNING_SOURCE = "cert_eu"`, with a comment saying it must equal `sources.cert_eu.NAME` (a test checks this, since `domain` cannot import `sources`). In `match_outcome()`, extend the `require_score` check (see "Matcher design"). Compute the score once, as today.
+  - [x] 2.3 Add one sentence to the module docstring: an endpoint's `cert_eu_early_warning` exempts a vulnerability carrying a CERT-EU record from `require_score`.
+  - [x] 2.4 Do not touch `_match_entry`, `affected_hits`, `ProductMatch`, `MatchResult`, `PassThrough` or `DropReason`.
 
-- [ ] **Task 3: Config contract** (AC: 5)
-  - [ ] 3.1 `src/cvestream/config/models.py`: add `cert_eu_early_warning: bool = Field(default=False, description=...)` to `EndpointConfig`, after `group_by_product` (suggested description under "Config contract").
-  - [ ] 3.2 Pass it in `to_domain()`: `Rules(..., group_by_product=self.group_by_product, cert_eu_early_warning=self.cert_eu_early_warning)`.
-  - [ ] 3.3 Run `uv run cvestream config schema`, commit `schemas/config-v1.json` with the model change, and check with `uv run cvestream config schema --check`.
+- [x] **Task 3: Config contract** (AC: 5)
+  - [x] 3.1 `src/cvestream/config/models.py`: add `cert_eu_early_warning: bool = Field(default=False, description=...)` to `EndpointConfig`, after `group_by_product` (suggested description under "Config contract").
+  - [x] 3.2 Pass it in `to_domain()`: `Rules(..., group_by_product=self.group_by_product, cert_eu_early_warning=self.cert_eu_early_warning)`.
+  - [x] 3.3 Run `uv run cvestream config schema`, commit `schemas/config-v1.json` with the model change, and check with `uv run cvestream config schema --check`.
 
-- [ ] **Task 4: Tests** (AC: 1 to 7; cases under "Testing requirements")
-  - [ ] 4.1 `tests/contract/cert_eu/test_cert_eu.py`: new section `# --- stated CVSS score (FR-29, story 6.1) ---` with the per-fixture cases and the attribution edge cases. Update `test_a_multi_cve_advisory_gives_one_record_per_cve` (it asserts `record.scores == ()` for all three CVEs) and `test_live_rss_matches_the_recorded_shape` (it asserts `record.scores == ()` for every live record). Add a test that `cert_eu.NAME == matcher.EARLY_WARNING_SOURCE`, but commit it with the matcher change (suggested commit 2), since `EARLY_WARNING_SOURCE` does not exist before it.
-  - [ ] 4.2 `tests/unit/domain/conftest.py`: add a `record_sources: Iterable[str] = ()` keyword to `make_vulnerability` that builds `records=tuple(RecordRef(source, f"{source}:1") for source in record_sources)`. Keep every existing default.
-  - [ ] 4.3 `tests/unit/domain/test_matcher.py`: add a `cert_eu_early_warning: bool = False` keyword to the `_endpoint()` helper. Add a section `# --- cert_eu_early_warning (FR-29, story 6.1) ---` after the `require_score` and drop-reason sections.
-  - [ ] 4.4 `tests/unit/domain/test_endpoint.py`: `assert rules.cert_eu_early_warning is False` in `test_rules_default_to_no_filtering`.
-  - [ ] 4.5 `tests/unit/config/test_models.py`: add the default to `test_endpoint_defaults`, add a mapping test, and add two `test_rejected` cases (`"yes"`, `1`), each with its id in the explicit `ids=[...]` list at the same position.
-  - [ ] 4.6 `tests/unit/pipeline/test_run.py`: add a `_cert_eu(clock, *, cve=CVE, score=None, serial="2026-018")` helper and a section `# --- CERT-EU early warning (FR-29, story 6.1) ---` with the two-endpoint test from AC 7.
-  - [ ] 4.7 `tests/integration/test_cert_eu_php2shell.py`: rewrite the expectations (AC 7) and add the derived "no stated score" variant.
+- [x] **Task 4: Tests** (AC: 1 to 7; cases under "Testing requirements")
+  - [x] 4.1 `tests/contract/cert_eu/test_cert_eu.py`: new section `# --- stated CVSS score (FR-29, story 6.1) ---` with the per-fixture cases and the attribution edge cases. Update `test_a_multi_cve_advisory_gives_one_record_per_cve` (it asserts `record.scores == ()` for all three CVEs) and `test_live_rss_matches_the_recorded_shape` (it asserts `record.scores == ()` for every live record). Add a test that `cert_eu.NAME == matcher.EARLY_WARNING_SOURCE`, but commit it with the matcher change (suggested commit 2), since `EARLY_WARNING_SOURCE` does not exist before it.
+  - [x] 4.2 `tests/unit/domain/conftest.py`: add a `record_sources: Iterable[str] = ()` keyword to `make_vulnerability` that builds `records=tuple(RecordRef(source, f"{source}:1") for source in record_sources)`. Keep every existing default.
+  - [x] 4.3 `tests/unit/domain/test_matcher.py`: add a `cert_eu_early_warning: bool = False` keyword to the `_endpoint()` helper. Add a section `# --- cert_eu_early_warning (FR-29, story 6.1) ---` after the `require_score` and drop-reason sections.
+  - [x] 4.4 `tests/unit/domain/test_endpoint.py`: `assert rules.cert_eu_early_warning is False` in `test_rules_default_to_no_filtering`.
+  - [x] 4.5 `tests/unit/config/test_models.py`: add the default to `test_endpoint_defaults`, add a mapping test, and add two `test_rejected` cases (`"yes"`, `1`), each with its id in the explicit `ids=[...]` list at the same position.
+  - [x] 4.6 `tests/unit/pipeline/test_run.py`: add a `_cert_eu(clock, *, cve=CVE, score=None, serial="2026-018")` helper and a section `# --- CERT-EU early warning (FR-29, story 6.1) ---` with the two-endpoint test from AC 7.
+  - [x] 4.7 `tests/integration/test_cert_eu_php2shell.py`: rewrite the expectations (AC 7) and add the derived "no stated score" variant.
 
-- [ ] **Task 5: Documentation** (AC: 8; wording under "Documentation edits")
-  - [ ] 5.1 `docs/sources.md`, CERT-EU section: replace the "Scores and KEV" bullet, and add the attribution rule to "Assumed risks".
-  - [ ] 5.2 `docs/configuration.md`: YAML example, table row, rewrite of the "Score rules" trade-off sentence, and the strict-bool pitfall.
-  - [ ] 5.3 `docs/operations.md`: the `held_back` bullet (line ~127).
-  - [ ] 5.4 `endpoints.example.yaml`: the field with its comment in `team-php`, after `require_score`.
-  - [ ] 5.5 `CHANGELOG.md` under `## [Unreleased]`: one `### Added` entry and one `### Changed` entry.
-  - [ ] 5.6 Check `README.md` (it lists no rules today) and `settings.example.yaml` (no new setting). Say so in the completion notes.
+- [x] **Task 5: Documentation** (AC: 8; wording under "Documentation edits")
+  - [x] 5.1 `docs/sources.md`, CERT-EU section: replace the "Scores and KEV" bullet, and add the attribution rule to "Assumed risks".
+  - [x] 5.2 `docs/configuration.md`: YAML example, table row, rewrite of the "Score rules" trade-off sentence, and the strict-bool pitfall.
+  - [x] 5.3 `docs/operations.md`: the `held_back` bullet (line ~127).
+  - [x] 5.4 `endpoints.example.yaml`: the field with its comment in `team-php`, after `require_score`.
+  - [x] 5.5 `CHANGELOG.md` under `## [Unreleased]`: one `### Added` entry and one `### Changed` entry.
+  - [x] 5.6 Check `README.md` (it lists no rules today) and `settings.example.yaml` (no new setting). Say so in the completion notes.
 
-- [ ] **Task 6: Planning doc amendments** (AC: 8)
-  - [ ] 6.1 `_bmad-output/planning-artifacts/architecture.md`, Requirements Overview F3 row: after "an opt-in `require_score` (drops unscored vulnerabilities except known-exploited ones)", add "and an opt-in `cert_eu_early_warning` that exempts CERT-EU-carried vulnerabilities from it (story 6.1)". The Valkey key layout (line ~185), the correlation rule (line ~207) and the Requirements-to-Structure row (line ~710) already describe this story: leave them.
-  - [ ] 6.2 `_bmad-output/project-context.md`, "Recall over volume (FR-25)": extend "Only the opt-in endpoint rule `require_score` drops an unscored vulnerability, and never a known-exploited one." with ", nor one carrying a CERT-EU record on an endpoint with `cert_eu_early_warning` (story 6.1)".
-  - [ ] 6.3 `_bmad-output/planning-artifacts/epics.md`, Story 3.2: add `--cert-eu-early-warning` to the options example (`--min-cvss`, `--kev-only`, `--require-score`). The sprint change proposal (4.5) asks Story 3.2 to expose the field.
+- [x] **Task 6: Planning doc amendments** (AC: 8)
+  - [x] 6.1 `_bmad-output/planning-artifacts/architecture.md`, Requirements Overview F3 row: after "an opt-in `require_score` (drops unscored vulnerabilities except known-exploited ones)", add "and an opt-in `cert_eu_early_warning` that exempts CERT-EU-carried vulnerabilities from it (story 6.1)". The Valkey key layout (line ~185), the correlation rule (line ~207) and the Requirements-to-Structure row (line ~710) already describe this story: leave them.
+  - [x] 6.2 `_bmad-output/project-context.md`, "Recall over volume (FR-25)": extend "Only the opt-in endpoint rule `require_score` drops an unscored vulnerability, and never a known-exploited one." with ", nor one carrying a CERT-EU record on an endpoint with `cert_eu_early_warning` (story 6.1)".
+  - [x] 6.3 `_bmad-output/planning-artifacts/epics.md`, Story 3.2: add `--cert-eu-early-warning` to the options example (`--min-cvss`, `--kev-only`, `--require-score`). The sprint change proposal (4.5) asks Story 3.2 to expose the field.
 
-- [ ] **Task 7: Gates and bookkeeping**
-  - [ ] 7.1 Run every gate command from `AGENTS.md`: `uv sync --locked`, `uv run ruff check`, `uv run ruff format --check`, `uv run ty check`, `uv run lint-imports`, `uv run pytest`, `uv run cvestream config schema --check`, `uv run cvestream config validate endpoints.example.yaml`, `docker build --target runtime -t cvestream:local .`. The docker build fails behind the local proxy on a ghcr.io x509 error; if it does, rely on CI and say so.
-  - [ ] 7.2 Fill the Dev Agent Record and the File List, then set this story and `sprint-status.yaml` to `review`.
+- [x] **Task 7: Gates and bookkeeping**
+  - [x] 7.1 Run every gate command from `AGENTS.md`: `uv sync --locked`, `uv run ruff check`, `uv run ruff format --check`, `uv run ty check`, `uv run lint-imports`, `uv run pytest`, `uv run cvestream config schema --check`, `uv run cvestream config validate endpoints.example.yaml`, `docker build --target runtime -t cvestream:local .`. The docker build fails behind the local proxy on a ghcr.io x509 error; if it does, rely on CI and say so.
+  - [x] 7.2 Fill the Dev Agent Record and the File List, then set this story and `sprint-status.yaml` to `review`.
 
 ## Dev Notes
 
@@ -467,10 +467,44 @@ Nothing version-sensitive: the story uses the standard library `re`, Pydantic fe
 
 ### Agent Model Used
 
+- Mistral Vibe (developer agent workflow `bmad-dev-story`), 2026-12-06.
+
 ### Debug Log References
+
+- Red-green confirmed per task: new contract/domain/config/pipeline tests failed before the `cert_eu.py`, `endpoint.py`/`matcher.py` and `config/models.py` changes, passed after.
+- One test-authoring fix: the "two scores in one sentence" case needs both phrases in the "with a CVSS score of" form to count as two phrases.
+- `ty` initially flagged the adapter's `scores` union and the contract test's `Sourced.value` access; fixed with an explicit `tuple[Sourced[CvssScore | None], ...]` annotation and a narrowed local.
+- Gates: `uv sync --locked`, `ruff check`, `ruff format --check`, `ty check`, `lint-imports` (7 contracts kept), `pytest` 1384 passed / 6 deselected (live), `cvestream config schema --check`, `cvestream config validate endpoints.example.yaml` — all green. `docker build --target runtime` could not run here: the sandbox proxy denies the ghcr.io base-image token fetch ("failed to fetch oauth token: denied"); rely on the `ci.yml` image build, as the story notes.
 
 ### Completion Notes List
 
 - Ultimate context engine analysis completed: comprehensive developer guide created.
+- Task 1 (AC 1, 2): `_stated_scores()` in `sources/cert_eu.py` reads "with a CVSS score of N" per CVE (also `CVSS v3.1`/`CVSSv4`/`base score` variants, version always stored `None`); attributed only from a sentence/bullet naming exactly one CVE and stating exactly one in-range score, all agreeing; fenced code ignored; conflicts cancel. `_records()` attaches `Sourced(CvssScore(N), "cert_eu", observed_at)`. Fixture expectations: 2026-019 → 10.0; 2026-018 → 9.2/9.2/`()`; 2025-008 bullets → 7.1/7.0/7.7; 2025-029 → `()`.
+- Task 2 (AC 3, 4): `Rules.cert_eu_early_warning: bool = False` (default unchanged), `matcher.EARLY_WARNING_SOURCE = "cert_eu"` (checked against `cert_eu.NAME` by a test), and `match_outcome()` skips `DropReason.REQUIRE_SCORE` when the opt-in is on and the vulnerability has a `cert_eu` record. `kev_only`, `min_cvss` (`SCORE_UNKNOWN` pass-through, `MIN_CVSS` drop), `NO_PRODUCT` unchanged; flag without `require_score` has no effect (Q8 default).
+- Task 3 (AC 5): `EndpointConfig.cert_eu_early_warning` strict bool with a trade-off description, mapped in `to_domain()`; `schemas/config-v1.json` regenerated in the same commit; `SCHEMA_VERSION` stays 1; `"yes"`/`1` rejected at `endpoints.0.cert_eu_early_warning`.
+- Task 4 (AC 1-7): contract section with the four fixtures plus 12 derived attribution edge cases; `make_vulnerability(record_sources=...)`; 9 matcher cases; config default/mapping/rejection tests; pipeline two-endpoint early-warning test (run 1 `new` on opt-in + `held_back {"team-early": 0, "team-strict": 1}`, run 2 `band-critical`/`new` with the stored GUIDs) plus stated-score-without-opt-in; PHP2Shell integration rewritten (run 1 critical/critical/unknown `new`, run 2 decides nothing, titles + both `CVSS:` parts asserted) and a derived no-stated-score variant keeping the old unknown → `band-critical` path. `test_restart_no_repost.py` stays green.
+- Task 5/6 (AC 8): docs updated as listed in the File List; README.md checked (no rule list, no change), settings.example.yaml checked (no new setting, no change).
+- Open questions Q1-Q9: all taken at the documented defaults (Q1 `scores=()`, Q2 existing `9.2 (CVSS unknown, cert_eu)` rendering, Q3 any `cert_eu` record exempts, Q4 ambiguous sentence ignored but a clean one still counts, Q5 phrase variants accepted with `version=None`, Q6 two items accepted as the documented trade-off, Q7 revision → one `band-*` update via existing FR-19, Q8 flag without `require_score` silently accepted, Q9 CLI option deferred to the epic 3 stack, only `epics.md` amended).
+- Scope boundaries respected: no change to `pipeline/render.py`, `pipeline/summary.py`, `pipeline/run.py`, `domain/publication.py`, `domain/severity.py`, `domain/model.py`, `state/*`, migrations or `state/codec.py`; no new dependency, no `uv.lock` change.
 
 ### File List
+
+- `src/cvestream/sources/cert_eu.py` (stated-score parser `_SCORE_PHRASE`, `_SENTENCE_END`, `_stated_scores()`, `scores=` in `_records()`, docstring)
+- `src/cvestream/domain/endpoint.py` (`Rules.cert_eu_early_warning`)
+- `src/cvestream/domain/matcher.py` (`EARLY_WARNING_SOURCE`, `match_outcome()` exemption, docstring)
+- `src/cvestream/config/models.py` (`EndpointConfig.cert_eu_early_warning`, `to_domain()`)
+- `schemas/config-v1.json` (regenerated)
+- `tests/contract/cert_eu/test_cert_eu.py` (stated-score section, updated multi-CVE and live assertions, source-name test)
+- `tests/unit/domain/conftest.py` (`record_sources` keyword)
+- `tests/unit/domain/test_matcher.py` (`_endpoint` keyword, early-warning section)
+- `tests/unit/domain/test_endpoint.py` (default assertion)
+- `tests/unit/config/test_models.py` (default, mapping, two rejection cases)
+- `tests/unit/pipeline/test_run.py` (`_cert_eu` helper, early-warning section)
+- `tests/integration/test_cert_eu_php2shell.py` (rewritten expectations + no-stated-score variant)
+- `docs/sources.md`, `docs/configuration.md`, `docs/operations.md`, `endpoints.example.yaml`, `CHANGELOG.md`
+- `_bmad-output/planning-artifacts/architecture.md`, `_bmad-output/project-context.md`, `_bmad-output/planning-artifacts/epics.md`
+- `_bmad-output/implementation-artifacts/sprint-status.yaml` (status transitions)
+
+### Change Log
+
+- 2026-12-06: implemented FR-29 (stated CERT-EU score per CVE + `cert_eu_early_warning` opt-in), all ACs 1-8 satisfied, gates green, status → review. Commits: `4e8ea2a` (stated score), `902d33b` (endpoint rule + schema), `2e13617` (docs), `9899394` (planning docs); bookkeeping commit follows. PR: wixyvir/cvestream#61.
