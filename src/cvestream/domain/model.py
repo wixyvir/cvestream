@@ -82,6 +82,8 @@ class SourceRecord:
     updated_at: datetime | None = None
     # EPSS probability as a 0-1 fraction.
     epss: Sourced[float] | None = None
+    # CWE IDs (`CWE-<n>` only) as the source gives them (story 6.2, CISA KEV).
+    cwes: Sourced[tuple[str, ...]] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -110,6 +112,8 @@ class Vulnerability:
     published_at: datetime | None = None
     # Newest update any source gives (CISA KEV gives none).
     updated_at: datetime | None = None
+    # CWE IDs of every record that carries them, in record order (story 6.2).
+    cwes: tuple[Sourced[tuple[str, ...]], ...] = ()
 
     @property
     def is_known_exploited(self) -> bool:

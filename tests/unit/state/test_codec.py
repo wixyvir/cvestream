@@ -1,3 +1,4 @@
+import hashlib
 import json
 from collections.abc import Callable
 from dataclasses import replace
@@ -140,3 +141,64 @@ def test_content_hash_is_hex_sha256() -> None:
     digest = content_hash(_minimal())
     assert len(digest) == 64
     int(digest, 16)
+
+
+# --- story 6.2: the optional `cwes` key ---
+
+
+def _with_cwes() -> SourceRecord:
+    return replace(_full(), cwes=Sourced(("CWE-94", "CWE-287"), "cisa_kev", T0))
+
+
+def test_cwes_round_trip() -> None:
+    record = _with_cwes()
+    data = record_to_json(record)
+    assert data["cwes"] == {
+        "value": ["CWE-94", "CWE-287"],
+        "source": "cisa_kev",
+        "observed_at": "2026-10-26T12:00:00.123456Z",
+    }
+    loaded = record_from_json(data)
+    assert loaded == record
+    assert loaded.cwes is not None
+    assert loaded.cwes.value == ("CWE-94", "CWE-287")
+
+
+def test_a_record_without_cwes_has_no_cwes_key() -> None:
+    assert "cwes" not in record_to_json(_minimal())
+    assert "cwes" not in record_to_json(_full())
+
+
+def test_a_stored_json_without_the_cwes_key_loads_as_none() -> None:
+    # every record stored before story 6.2 has no `cwes` key
+    record = record_from_json(record_to_json(_full()))
+    assert record.cwes is None
+
+
+def test_content_hash_pins_the_json_without_the_cwes_key() -> None:
+    # A later "always write the key" change would change this hash and make
+    # every stored record look changed: pin the exact payload.
+    payload = {
+        "v": 1,
+        "source": "cisa_kev",
+        "record_id": "CVE-2026-2",
+        "aliases": [],
+        "title": None,
+        "description": None,
+        "scores": [],
+        "affected": [],
+        "kev": [],
+        "references": [],
+        "url": None,
+        "published_at": None,
+        "updated_at": None,
+        "epss": None,
+    }
+    text = json.dumps(
+        payload, sort_keys=True, separators=(",", ":"), ensure_ascii=False
+    )
+    assert content_hash(_minimal()) == hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def test_content_hash_changes_with_cwes() -> None:
+    assert content_hash(_with_cwes()) != content_hash(_full())

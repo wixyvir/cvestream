@@ -78,6 +78,7 @@ def build_vulnerability(records: Sequence[NormalizedRecord]) -> Vulnerability:
         scores=tuple(s for n in ordered for s in n.record.scores),
         affected=tuple(a for n in ordered for a in n.record.affected),
         kev=tuple(k for n in ordered for k in n.record.kev),
+        cwes=tuple(n.record.cwes for n in ordered if n.record.cwes is not None),
         references=tuple(references.values()),
         published_at=min(published) if published else None,
         updated_at=max(updated) if updated else None,

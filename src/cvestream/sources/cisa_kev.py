@@ -28,6 +28,7 @@ CATALOG_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vu
 CATALOG_PAGE = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
 
 _CVE_PATTERN = re.compile(r"CVE-\d{4}-\d{4,}")
+_CWE_PATTERN = re.compile(r"CWE-\d+")
 
 log = structlog.get_logger()
 
@@ -44,6 +45,27 @@ class _Entry(BaseModel):
     short_description: str | None = Field(default=None, alias="shortDescription")
     date_added: str | None = Field(default=None, alias="dateAdded")
     ransomware_use: str | None = Field(default=None, alias="knownRansomwareCampaignUse")
+    # Permissive on purpose: a malformed value never fails validation, it is
+    # just unknown (`_cwes` gives `None`), so `cwes` never drops an entry.
+    cwes: object = None
+
+
+def _cwes(value: object) -> tuple[str, ...] | None:
+    """`CWE-<n>` IDs only: stripped, upper-cased, source order, no duplicates.
+
+    Anything else (placeholders such as `NVD-CWE-noinfo`, numbers) is dropped;
+    a missing, `None`, non-list or all-dropped value is `None`.
+    """
+    if not isinstance(value, list):
+        return None
+    found: list[str] = []
+    for item in value:
+        if not isinstance(item, str):
+            continue
+        cwe = item.strip().upper()
+        if _CWE_PATTERN.fullmatch(cwe) is not None and cwe not in found:
+            found.append(cwe)
+    return tuple(found) if found else None
 
 
 def _record(entry: _Entry, observed_at: datetime) -> SourceRecord:
@@ -60,6 +82,7 @@ def _record(entry: _Entry, observed_at: datetime) -> SourceRecord:
         known_ransomware_use=True if ransomware else None,
         added_at=parse_calendar_date(entry.date_added),
     )
+    cwes = _cwes(entry.cwes)
     return SourceRecord(
         source=NAME,
         record_id=cve_id,
@@ -71,6 +94,7 @@ def _record(entry: _Entry, observed_at: datetime) -> SourceRecord:
         ),
         kev=(Sourced(kev, NAME, observed_at),),
         url=CATALOG_PAGE,
+        cwes=None if cwes is None else Sourced(cwes, NAME, observed_at),
     )
 
 
