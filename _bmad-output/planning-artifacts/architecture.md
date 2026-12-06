@@ -182,8 +182,8 @@ _All versions verified online on 2026-10-26._
 cvestream:v1:schema                   "1"
 cvestream:v1:revision                 integer, INCR by every writer
 cvestream:v1:endpoints                SET of endpoint ids
-cvestream:v1:endpoint:{id}            JSON {name, enabled, min_cvss, kev_only, require_score, group_by_product}
-cvestream:v1:endpoint:{id}:products   JSON [{name, aliases[], exclude[], min_version, match_description, exact}]
+cvestream:v1:endpoint:{id}            JSON {name, enabled, min_cvss, kev_only, require_score, group_by_product, cert_eu_early_warning, llm_context}
+cvestream:v1:endpoint:{id}:products   JSON [{name, aliases[], exclude[], min_version, match_description, exact, summary, llm_context}]
 cvestream:v1:token:{id}               feed token (plaintext; own namespace so connector ACLs do not cover it)
 ```
 
@@ -199,17 +199,33 @@ cvestream:v1:token:{id}               feed token (plaintext; own namespace so co
 - Access: **SQLAlchemy 2.1.6 Core** (no ORM) with a sync engine, behind `cvestream.state` repository functions. Tables declared once in `state/schema.py` (`MetaData` with a naming convention matching the patterns). Portable types only: `Boolean`, `JSON`, `Text`, `Integer`, and a `UTCDateTime` `TypeDecorator` (ISO 8601 text on SQLite, `timestamptz` on PostgreSQL; rejects naive datetimes). Upserts go through one `_upsert()` helper that picks the dialect's `insert().on_conflict_do_update()`. SQLite-specific settings (WAL, `foreign_keys=ON`, `busy_timeout`) are applied in a connect event, only for the SQLite dialect.
 - Migrations: **Alembic 1.20.1**, scripts in `state/migrations/versions/`, `render_as_batch=True` so `ALTER`s work on SQLite. Run at startup and by `cvestream db migrate`.
 - PostgreSQL later: add `psycopg` as an optional extra, set `CVESTREAM_STATE__URL=postgresql+psycopg://…`, add PostgreSQL to the CI matrix. No repository or migration rewrite expected.
-- Logical tables: `vulnerability`, `alias`, `source_record`, `publication`, `source_cursor`, `feed_cache`.
+- Logical tables: `vulnerability`, `alias`, `source_record`, `publication`, `source_cursor`, `feed_cache`, `llm_verdict` (story 6.3), `suppression` (story 6.4).
 - Correlation and publication rules (story 1.5): merge keys are CVE and EUVD aliases only (GHSA and advisory IDs never merge, a record without either is never merged); aliases are append-only (a source dropping an alias never splits a vulnerability); a record whose content is unchanged (hash ignoring `observed_at`) does not touch its vulnerability; only vulnerabilities active in the last 14 days (source activity time) are decided; an endpoint without any publication is backfilled with the last 7 days at every run until its first publication, and a product-list edit on an existing endpoint does not backfill; `kev` wins over a band rise in the same run (the decision records the current band); `unknown` to any rated band, `none` included, counts as a band rise. A decision whose GUID is already stored for another vulnerability (two advisory-only vulnerabilities sharing a primary ID) is skipped with a `publish.skipped` warning instead of aborting the run; this cannot happen with the built-in adapters (CERT-EU revisions keep their record ID); a CERT-FR alerte adapter (FR-2b, deferred) would have to make revisions merge first.
 - 🆕 freshness (story 5.1): `decide()` sets `is_fresh` on a `new` decision when the vulnerability's earliest `published_at` falls on the decision's UTC calendar day. It is stored, never recomputed, and `NULL` on rows older than the column.
 - Grouping (story 5.2, FR-27), on an endpoint with `group_by_product`: after every `decide()` of the run, `domain/publication.py` groups decisions that share the matched entry name and the kind family (`new`, `band-*`), with at least 3 members and none known-exploited (known-exploited decisions are removed before the threshold is counted). A group is ordered by band descending, then primary ID in natural order, and split into near-equal items of at most 5 (6 → 3 + 3, 11 → 4 + 4 + 3; every item keeps at least 3 members, never a trailing 5 + 1). Each group or chunk gets the GUID `cvestream:{endpoint_id}:group-{family}:{h}` with `h` = the first 16 hex of the SHA-256 over the sorted member GUIDs joined by `\n` (UTF-8), stored in each member's `publication.group_guid`. A member's later `kev` or `band-*` decision is independent of its group.
+- Impact code (story 6.2, FR-28): `domain/classification.py`, pure. KEV CWE → KEV name → (`llm`, story 6.3) → `None`; the most severe code wins. Stored on `publication` with its source at decision time and never recomputed.
+- CERT-EU stated score (story 6.1, FR-29): parsed by the adapter, per CVE, as a `cert_eu` `CvssScore` with version `None`. An endpoint's `cert_eu_early_warning` exempts vulnerabilities carrying a `cert_eu` record from `require_score`.
+- Context filter (story 6.4, FR-34): evaluated after `match_outcome()` returns a `MatchResult`. A drop writes `suppression` in the run's transaction, and a known-exploited vulnerability is never dropped.
 - Storage: the SQLite volume must be block storage (not NFS/SMB/CIFS, whose file locking is unreliable for SQLite).
 - Retention: vulnerabilities and publications kept indefinitely (late KEV additions). Raw payloads kept 30 days (configurable) for debugging and fixture capture.
 
 **Validation and model:** Pydantic 2.14 at boundaries (config models, per-source payload models inside adapters; validation failure → source error). Internal domain model as `@dataclass(frozen=True, slots=True)`.
 
 **Feed cache:** after each pipeline run, the RSS XML for each endpoint is rendered, stored in `feed_cache` and swapped into memory. Served with `ETag`/`Last-Modified`. The last good content survives source failures (FR-6) and restarts.
-Rules (story 1.6): every enabled endpoint is rendered at every run, inside the run's transaction, so the 14-day window slides even when nothing is published. The ETag is the quoted SHA-256 of the XML bytes; `Last-Modified` is the last time the ETag changed (`feed_cache.changed_at`), never the render time; the channel `lastBuildDate` is the newest item's date and is absent without items, so an unchanged feed keeps its ETag and readers get `304`. An item's title takes the band and the known-exploited flag recorded at decision time, and names the affected product (vendor and product, from the current merged data) that the first matched entry hits, product-name hits before vendor-only ones, or the entry's name when none does, from structured product data only: CERT-EU affected-product text is prose and never names the title (story 2.1); known-exploited reads `EXPLOITED`. The title starts with Unicode markers built from decision-time values only, in this order: 🔥 known-exploited, 🔴 band `critical`, 🔺 a `band-*` rise to `medium` or above, 🆕 `publication.is_fresh`. All that apply are shown, each beside its word, and nothing marks other bands or the unknown state (story 5.1; the 🔺 rule amended by the review of wixyvir/cvestream#51). Its body comes from the current merged data of the vulnerability (dates included: the earliest `published_at` and the newest `updated_at` of the sources, and each KEV list's earliest `added_at`, as UTC days), as an HTML fragment (RSS 2.0 `description` is entity-encoded HTML). Slack's RSS app shows about the first 495 plain-text characters and appears to keep only the first block-level elements (story 5.1 Task 1: consistent with H1/H2, inferred from a local replay and the ~208-character 2026-11-19 posts — short items showed no `Description:` line because it sat in the third `<p>`; not measured against Slack), so the facts line, the matched products and the description share the first `<p>`; the body then leads with what a reader needs (story 5.1): a facts line (band · highest CVSS · exploited · published · updated when it is another day), the matched products, the full description, the affected products (each label once, source version text verbatim, at most 3 rows per product, then `(+N more)`), then the IDs, each source's CVSS, the KEV detail, the source records and the references as links; every value is HTML-escaped before the tags are added and only `http`/`https` URLs become links, so source text never injects markup. A known token whose endpoint has no stored feed yet (first start, new endpoint) gets an empty channel until its first run. Group items (story 5.2): rows sharing a stored `publication.group_guid` render as one item (the group GUID, the members' `pubDate`, the most severe member's link, a group title with per-band counts, `part i of k` worked out from the stored sibling chunks of the same burst, and a body with one line per member in the first `<p>` — each line resolves its versions under that member's own title-product label, with the first version text capped at 60 characters plus `…` (the one exception to the verbatim source version text above; single items stay verbatim)); a stored group always renders as a group, whatever the endpoint's current `group_by_product` rule, and stored groups are never regrouped at render time, so switching the rule never changes published GUIDs. The stored item count counts a group once.
+Rules (story 1.6): every enabled endpoint is rendered at every run, inside the run's transaction, so the 14-day window slides even when nothing is published. The ETag is the quoted SHA-256 of the XML bytes; `Last-Modified` is the last time the ETag changed (`feed_cache.changed_at`), never the render time; the channel `lastBuildDate` is the newest item's date and is absent without items, so an unchanged feed keeps its ETag and readers get `304`. An item's title takes the band and the known-exploited flag recorded at decision time, and names the affected product (vendor and product, from the current merged data) that the first matched entry hits, product-name hits before vendor-only ones, or the entry's name when none does, from structured product data only: CERT-EU affected-product text is prose and never names the title (story 2.1); known-exploited reads `EXPLOITED`. The title starts with Unicode markers built from decision-time values only, in this order: 🔥 known-exploited, 🔴 band `critical`, 🔺 a `band-*` rise to `medium` or above, 🆕 `publication.is_fresh`. All that apply are shown, each beside its word, and nothing marks other bands or the unknown state (story 5.1; the 🔺 rule amended by the review of wixyvir/cvestream#51). Its body comes from the current merged data of the vulnerability (dates included: the earliest `published_at` and the newest `updated_at` of the sources, and each KEV list's earliest `added_at`, as UTC days), as an HTML fragment (RSS 2.0 `description` is entity-encoded HTML). Slack's RSS app shows about the first 495 plain-text characters and appears to keep only the first block-level elements (story 5.1 Task 1: consistent with H1/H2, inferred from a local replay and the ~208-character 2026-11-19 posts — short items showed no `Description:` line because it sat in the third `<p>`; not measured against Slack), so the facts line, the matched products and the description share the first `<p>`; the body then leads with what a reader needs (story 5.1): a facts line (band · impact code from `publication`, left out when `NULL`, `(AI)` when the LLM chose it (stories 6.2 and 6.3) · highest CVSS · exploited · published · updated when it is another day · the context annotation when there is one (story 6.4)), the matched products, then either the description (cut at a sentence boundary within `render.description_max_chars`, with `…`, when longer: story 6.2) or `Summary (AI):` and the referenced summary (story 6.3), the affected products (each label once, source version text verbatim, at most 3 rows per product, then `(+N more)`), then the full description when it was cut or summarised, the context reason, the IDs, each source's CVSS, the KEV detail, the source records and the references as links, and a final provenance `<p>` built from decision-time values (story 6.2; not on group items); every value is HTML-escaped before the tags are added and only `http`/`https` URLs become links, so source text never injects markup. A known token whose endpoint has no stored feed yet (first start, new endpoint) gets an empty channel until its first run. Group items (story 5.2): rows sharing a stored `publication.group_guid` render as one item (the group GUID, the members' `pubDate`, the most severe member's link, a group title with per-band counts, `part i of k` worked out from the stored sibling chunks of the same burst, and a body with one line per member in the first `<p>` — each line resolves its versions under that member's own title-product label, with the first version text capped at 60 characters plus `…` (the one exception to the verbatim source version text above; single items stay verbatim)); a stored group always renders as a group, whatever the endpoint's current `group_by_product` rule, and stored groups are never regrouped at render time, so switching the rule never changes published GUIDs. The stored item count counts a group once.
+
+### LLM enrichment (epic 6)
+
+- **Optional, off by default, fail-open.** Every task returns a value or `None`. A failure, a timeout or a spent per-run budget never raises out of the pipeline and never delays or blocks an item (FR-32, NFR-1).
+- **Package `cvestream.llm`** (layer `config | sources | state`): `client.py` (chat completions through `cvestream.http`, Pydantic response models), `tasks.py` (one prompt per task, each with a version; output validation). No direct httpx import.
+- **Flow:** match → read cached verdicts → `Enricher` port for the missing ones (the pipeline thread submits coroutines to the running loop through `app/` and waits with a timeout) → `State.transaction()`: decide, write verdicts, publications and suppressions → render. No LLM call ever happens while the transaction is open.
+- **Determinism:** `llm_verdict` (task, vulnerability, input hash, prompt version, model, output, created_at) is both the cache and the audit trail. A publication references the verdicts it used, and they are never regenerated for it. A later answer never re-publishes an item.
+- **Tasks:**
+  - `classify`: closed code list, only when the deterministic chain gives `None` (story 6.3).
+  - `summary`: one per vulnerability and description hash, shared by every endpoint; a new one only for an `[UPDATE]` item whose description changed (story 6.3).
+  - `context`: per endpoint context; KEV annotate-only; drops recorded in `suppression` (story 6.4).
+- **Never from the LLM:** versions, fixed releases, scores, CVE IDs, exploitation status. Summary output containing them is rejected.
+- **Egress (NFR-7):** direct connection, as for every outbound call (no proxy support). Advisory text is sent for every task. An endpoint's context descriptor and its matched product names are sent only for `context`.
 
 ### Authentication & Security
 
@@ -233,7 +249,7 @@ Rules (story 1.6): every enabled endpoint is rendered at every run, inside the r
 - **Startup behaviour:** migrate the state store → start the private listener (`/healthz` OK, `/readyz` not ready) → load the configuration from the provider. With the Valkey provider, the daemon **only runs if Valkey is available**: it retries with backoff for `valkey.startup_timeout` (default 60 s), then exits with code 3 and logs `config.unavailable`. Nothing is persisted as a fallback. Once the configuration is loaded: start the source loops and the public listener, `/readyz` becomes ready.
 - **Valkey outage while running:** the in-memory last valid configuration keeps being used, polling and feeds continue, and each pipeline run logs a `config.unavailable` warning until Valkey is back.
 - **First run:** the initial cursor for each source is now − 14 days (the feed window), so the 7-day backfill (FR-16) works from day one. KEV dumps are loaded in full. An incremental cursor older than the feed window (long outage) is clamped to now − 14 days with a `source.cursor_clamped` warning, so a backlog never exceeds the page cap and the source heals itself.
-- **Libraries:** Starlette 1.10.0, uvicorn 0.54.0, httpx 0.28.1 (pinned `>=0.28,<1`, wrapped in `cvestream.http`; httpx 1.0 is in development), Typer 0.27.3, watchfiles 1.3.0 (dev reload). Rejected: FastAPI (OpenAPI unnecessary), Granian (hard to embed), APScheduler (unnecessary), aiohttp (kept as a fallback for httpx).
+- **Libraries:** Starlette 1.10.0, uvicorn 0.54.0, httpx 0.28.1 (pinned `>=0.28,<1`, wrapped in `cvestream.http`; httpx 1.0 is in development), Typer 0.27.3, watchfiles 1.3.0 (dev reload). Rejected: FastAPI (OpenAPI unnecessary), Granian (hard to embed), APScheduler (unnecessary), aiohttp (kept as a fallback for httpx). No library for the LLM (epic 6): one OpenAI-compatible chat-completions client over `cvestream.http`. Rejected: LiteLLM as a library (its own HTTP stack would bypass `trust_env=False` and the trust-store rule; a LiteLLM proxy works as a `base_url`), vendor SDKs.
 - **Routes:**
 
 | Listener | Route | Behaviour |
@@ -280,8 +296,8 @@ Not applicable: no UI. RSS is the only output contract.
   - Local: `uv run cvestream run` with the YAML provider and `./data`.
 - **Backups:** Valkey RDB snapshot + `cvestream config export` (YAML, can live in git). SQLite: `cvestream db backup <file>` (SQLite online backup API; SQLite only, PostgreSQL would use `pg_dump`).
 - **Scaling:** single replica by design (documented). RWO volume prevents two writers.
-- **Runtime configuration:** pydantic-settings 2.16: `CVESTREAM_*` env vars override an optional `settings.yaml` (`CVESTREAM_SETTINGS_FILE`). Static settings: listeners (`http.public.host`/`port`, default `0.0.0.0:8080`, and `http.private.host`/`port`, default `0.0.0.0:9090`), `data_dir`, `state.url` (SQLAlchemy URL, default SQLite under `data_dir`), `config_provider` (`valkey` | `yaml`), `valkey.url` + password file + `valkey.startup_timeout`, sources with intervals (default 15 min, max 60 for NFR-1), adapter settings, log level/format. `endpoints.yaml` (YAML provider) is a separate file.
-- **Logging:** structlog 26.1, JSON in production, console in dev, dot-separated event names (`poll.completed`, `source.failed`, `publish.decided`, `config.rejected`). `cycle.summary` per run: per-source result, per-endpoint published count, pass-throughs on unknown score and unknown versions, and items held back by `require_score` (NFR-4, story 5.3).
+- **Runtime configuration:** pydantic-settings 2.16: `CVESTREAM_*` env vars override an optional `settings.yaml` (`CVESTREAM_SETTINGS_FILE`). Static settings: listeners (`http.public.host`/`port`, default `0.0.0.0:8080`, and `http.private.host`/`port`, default `0.0.0.0:9090`), `data_dir`, `state.url` (SQLAlchemy URL, default SQLite under `data_dir`), `config_provider` (`valkey` | `yaml`), `valkey.url` + password file + `valkey.startup_timeout`, sources with intervals (default 15 min, max 60 for NFR-1), adapter settings, log level/format, `render.description_max_chars` (story 6.2), `llm.enabled` (default false), `llm.base_url`, `llm.model`, `llm.api_key` (`*_FILE`), `llm.timeout`, `llm.max_calls_per_run`, `llm.summary` (`off` | `on_overflow` | `always`), `llm.classify` (story 6.3). `endpoints.yaml` (YAML provider) is a separate file.
+- **Logging:** structlog 26.1, JSON in production, console in dev, dot-separated event names (`poll.completed`, `source.failed`, `publish.decided`, `config.rejected`). `cycle.summary` per run: per-source result, per-endpoint published count, pass-throughs on unknown score and unknown versions, items held back by `require_score` (NFR-4, story 5.3), impact-code sources (story 6.2), description modes (stories 6.2 and 6.3), LLM calls, cache hits, failures and budget exhaustion (story 6.3), and per-endpoint context outcomes (story 6.4).
 - **Code quality and tests:** ruff 0.17.2, ty 0.0.92 (beta; fallback mypy 2.4.0 with the same CI step), pytest 9.1.1 + anyio plugin, respx 0.23.1. Recorded payloads in `tests/fixtures/<source>/`. Pre-commit optional; CI is the gate.
 
 ### Decision Impact Analysis
@@ -558,7 +574,8 @@ cvestream/
 │   │   ├── version.py                # VersionRange parsing and comparison (the only parser)
 │   │   ├── endpoint.py               # Endpoint, ProductEntry, Rules (domain objects)
 │   │   ├── matcher.py                # match_outcome(vulnerability, endpoint) → MatchResult | DropReason; match() → MatchResult | None
-│   │   └── publication.py            # decide(...) → PublicationDecision; GUID construction
+│   │   ├── publication.py            # decide(...) → PublicationDecision; GUID construction
+│   │   └── classification.py         # impact code: KEV CWE → KEV name → None (story 6.2)
 │   ├── config/
 │   │   ├── __init__.py
 │   │   ├── models.py                 # Pydantic contract models v1 (extra="forbid") → domain objects
@@ -586,6 +603,10 @@ cvestream/
 │   │       ├── script.py.mako
 │   │       └── versions/
 │   │           └── 0001_create_schema.py
+│   ├── llm/                          # optional LLM enrichment (epic 6): no direct httpx import
+│   │   ├── __init__.py
+│   │   ├── client.py                 # OpenAI-compatible chat completions through http.py
+│   │   └── tasks.py                  # classify, summary, context: versioned prompts, output validation
 │   ├── pipeline/
 │   │   ├── __init__.py
 │   │   ├── normalize.py              # SourceRecord → NormalizedRecord
@@ -632,7 +653,8 @@ cvestream/
     └── fixtures/
         ├── euvd/
         ├── cisa_kev/
-        └── cert_eu/
+        ├── cert_eu/
+        └── llm/                      # recorded responses; synthetic transport errors only
 ```
 
 The existing `_bmad/`, `_bmad-output/` and `.claude/` folders stay where they are and are excluded from the image (`.dockerignore`).
@@ -647,11 +669,12 @@ The existing `_bmad/`, `_bmad-output/` and `.claude/` folders stay where they ar
 | `app/private_api.py`: `/healthz`, `/readyz`, `/status` | private (cluster / host) | probes, the operator |
 | Valkey `cvestream:v1:*` (documented in `docs/config-contract.md`) | private network | the daemon (read), the CLI (read/write), connectors (restricted by access rules) |
 | Outbound to sources | egress | `sources/*` only, through `http.py` |
+| Outbound to the LLM provider (epic 6, optional) | egress | `llm/` only, through `http.py` |
 
 **Component boundaries (allowed imports):**
 
 - `domain` imports nothing from the project.
-- `config`, `sources`, `state` import `domain` (plus `http`, `settings`, `errors`, `clock`).
+- `config`, `sources`, `state`, `llm` import `domain` (plus `http`, `settings`, `errors`, `clock`). `pipeline` calls `llm` tasks only through the injected `Enricher` port (epic 6).
 - `pipeline` imports `domain`, `state`, `config` (provider protocol only), `sources/base.py` types.
 - `app` imports `pipeline`, `sources`, `config`, `state` (open/migrate only), `settings`.
 - `cli` imports `app` (for `run`), `config`, `state`, `settings`.
@@ -683,6 +706,13 @@ The existing `_bmad/`, `_bmad-output/` and `.claude/` folders stay where they ar
 | FR-19, 26 updates, late match | `domain/publication.py`, table `publication` |
 | FR-18 title markers, compact body | `pipeline/render.py`, `domain/publication.py` (`is_fresh`) |
 | FR-27 burst grouping | `domain/publication.py`, `pipeline/run.py`, `pipeline/render.py`, table `publication` |
+| FR-28 impact code | `domain/classification.py`, `sources/cisa_kev.py`, `pipeline/render.py`, table `publication` |
+| FR-29 CERT-EU early warning | `sources/cert_eu.py`, `domain/matcher.py`, `config/models.py` |
+| FR-30 truncation | `pipeline/render.py`, `settings.py` |
+| FR-31 provenance | `pipeline/render.py`, table `publication` |
+| FR-32, NFR-7 LLM foundation | `llm/`, `settings.py`, `app/` (Enricher), table `llm_verdict` |
+| FR-33 AI summary | `llm/tasks.py`, `pipeline/run.py`, `pipeline/render.py` |
+| FR-34 context filter | `llm/tasks.py`, `pipeline/run.py`, `config/models.py`, table `suppression` |
 | FR-20 tokens | `config/keys.py`, `cli/token.py`, `app/public_api.py` |
 | FR-21 providers | `config/provider.py`, `yaml_provider.py`, `valkey_provider.py` |
 | FR-22 CLI | `cli/*` |

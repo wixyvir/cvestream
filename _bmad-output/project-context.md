@@ -25,7 +25,7 @@ _Versions verified online on 2026-10-26 (architecture.md). Before adding any dep
 - **Runtime:** pydantic 2.14 · pydantic-settings 2.16 · SQLAlchemy 2.1.6 (**Core only, no ORM**, sync engine) · Alembic 1.20.1 (configured in code, no `alembic.ini`) · valkey-py 6.2.0 (server `valkey/valkey:9.1`) · Starlette 1.10.0 · uvicorn 0.54.0 · httpx 0.28.1 (pinned `>=0.28,<1`) · Typer 0.27.3 · structlog 26.1 · packaging (version comparison, the only third-party import allowed in `domain`) · XML in: stdlib `xml.etree.ElementTree`, DOCTYPE refused (story 2.1)
 - **Dev:** ruff 0.17.2 · ty 0.0.92 (beta; fallback mypy 2.4.0 in the same CI step) · import-linter 2.15 · pytest 9.1.1 + anyio plugin · respx 0.23.1 · pytest-socket 0.8.1 · watchfiles 1.3.0
 - **Images:** builder `ghcr.io/astral-sh/uv:<pinned>-python3.14-trixie-slim`, runtime `python:3.14-slim-trixie`. Always pin exact tags, never `latest`. Third-party GitHub Actions are pinned by commit SHA, with the version in a comment.
-- **Rejected, do not introduce:** FastAPI, Granian, APScheduler, aiohttp (fallback only if httpx breaks), `redis`, `valkey-glide`, SQLAlchemy ORM, the Valkey JSON module, Litestream, Helm, NVD as a source.
+- **Rejected, do not introduce:** FastAPI, Granian, APScheduler, aiohttp (fallback only if httpx breaks), `redis`, `valkey-glide`, SQLAlchemy ORM, the Valkey JSON module, Litestream, Helm, NVD as a source, LiteLLM as a library, vendor LLM SDKs (epic 6: one OpenAI-compatible client over `cvestream.http`).
 - **PostgreSQL later:** it will be an optional `psycopg` extra plus a URL change. Never write code that works only on SQLite.
 
 ## Critical Implementation Rules
@@ -46,7 +46,8 @@ _Versions verified online on 2026-10-26 (architecture.md). Before adding any dep
 
 **Layering** (import-linter is the CI gate; "Component boundaries" in architecture.md is authoritative):
 - `domain` imports nothing from the project. Only stdlib and `packaging`.
-- `config`, `sources`, `state` → `domain` (+ `http`, `settings`, `errors`, `clock`).
+- `config`, `sources`, `state`, `llm` → `domain` (+ `http`, `settings`, `errors`, `clock`).
+- `llm` (epic 6) reaches the network only through `cvestream.http` (no direct httpx import). `pipeline` calls LLM tasks only through the injected `Enricher` port, and never while `State.transaction()` is open.
 - `pipeline` → `domain`, `state`, `config` (provider protocol only), `sources/base.py` types. Synchronous orchestration.
 - `app` → `pipeline`, `sources`, `config`, `state` (open/migrate only), `settings`. Owns asyncio, loops and servers.
 - `cli` → `app` (for `run`), `config`, `state`, `settings`.
@@ -95,6 +96,7 @@ _Versions verified online on 2026-10-26 (architecture.md). Before adding any dep
 - **Guardrail tests that must stay green:** `test_restart_no_repost.py` (NFR-3 / SM-4, no re-post after restart) and `test_startup_requires_valkey.py` (exit code 3 after `startup_timeout`).
 - **Cover the unknown paths:** for each adapter and the matcher, test missing score, missing or `n/a` versions, and naive source dates, not only the happy path.
 - **Configuration contract:** CI fails if `schemas/config-v1.json` is stale. Regenerate it whenever `config/models.py` changes.
+- **Exception to recorded fixtures (epic 6):** LLM transport errors (timeout, 429, 5xx, malformed JSON) can't be recorded on demand, so they may use synthetic fixtures in `tests/fixtures/llm/`, clearly named (`synthetic_429.json`). Successful LLM responses are recorded.
 - pytest config lives in `pyproject.toml` (`[tool.pytest.ini_options]`), never in `pytest.ini`.
 
 ### Code Quality & Style Rules
@@ -131,17 +133,23 @@ _Versions verified online on 2026-10-26 (architecture.md). Before adding any dep
 - Re-publish **only** when the vulnerability becomes known-exploited or its severity band rises (including `unknown` → rated, `none` included). Nothing else re-publishes it: not a score change within the band, a new source, a description edit, or an advisory revision. An update is a new item with its own GUID and an `[UPDATE]` title prefix.
 - First match after late data arrives (FR-26) → published as `new`, not as an update. New endpoint → backfill of the last 7 days. Feed window: 14 days.
 - Only vulnerabilities active in the last 14 days are decided; an endpoint without any publication is backfilled with the last 7 days.
-- Title markers come from decision-time values only (🔥 🔴 🔺 🆕, in that order, beside the words; 🔺 only on a `band-*` rise to `medium` or above); never derive a title from the clock or from current merged data. The body leads with the facts Slack's ~495-character window must show, and the facts line, `Matched:` and `Description:` share the first `<p>` because Slack's RSS app appears to keep only the first block-level elements (inferred from a local replay and the ~208-character 2026-11-19 posts, not measured against Slack); source version text is shown verbatim, never reformatted — except in a group item's member lines, where the first version text is capped at 60 characters plus `…` (single items stay verbatim).
+- Title markers come from decision-time values only (🔥 🔴 🔺 🆕, in that order, beside the words; 🔺 only on a `band-*` rise to `medium` or above); never derive a title from the clock or from current merged data. The body leads with the facts Slack's ~495-character window must show, and the facts line, `Matched:` and `Description:` share the first `<p>` because Slack's RSS app appears to keep only the first block-level elements (inferred from a local replay and the ~208-character 2026-11-19 posts, not measured against Slack); source version text is shown verbatim, never reformatted — except in a group item's member lines, where the first version text is capped at 60 characters plus `…` (single items stay verbatim). A description longer than `render.description_max_chars` is cut at a sentence boundary in the first `<p>` and shown in full after the fold (story 6.2).
 
 **Recall over volume (FR-25): when in doubt, let it through.**
 - No score → never dropped by `min_cvss`. Only the opt-in endpoint rule `require_score` drops an unscored vulnerability, and never a known-exploited one.
 - Unusable version data (missing, `n/a`, unparsable, or a match found only in the description of a vulnerability without affected-product data) → matches anyway, labelled "versions unknown".
 - The highest available score drives the threshold, the title severity and the re-publish triggers. Every source's score is kept (`Sourced`) and shown; `max_score()`/`band()` compute from them, never overwrite.
 - Pass-throughs on unknown data are counted in `cycle.summary`, and so are the items an endpoint's `require_score` held back (`held_back`, from `match_outcome()`'s `DropReason`).
+- The only judgment-based drop is the opt-in LLM context filter in drop mode (story 6.4); it never drops a known-exploited vulnerability and always writes a `suppression` row.
 
 **Matching (FR-12):** case-insensitive and whole-word (`php` must not match `phpMyAdmin`). Structured affected-product data decides whenever a vulnerability has any; the description is searched only when it has none (so `php` does not match a WordPress plugin mentioning `Module.php`). In that fallback, a hit preceded by `.`, `/` or `\`, or followed by `/` or `\`, is part of a file name or path and does not count (`x/maintenance.php`, `/usr/lib/php/`); `php.ini`, `php.net` and "Node.js" still count. A product entry with `match_description: false` skips the fallback entirely. A product entry with `exact: true` matches only an affected product whose whole name equals its name or an alias (case-insensitive, whitespace collapsed): vendor names and the description are never used; `exact: true` with an explicit `match_description: true` is rejected. Structured data and exclusion terms keep plain whole-word matching. Never match on the title. Aliases count as names. An exclusion term found in the vulnerability → that entry does not match.
 
 **Identity (FR-8):** never key anything on a URL (a source changing its domain must not create a duplicate). Merge via CVE/EUVD aliases. A record without a CVE ID is not merged. Merge keys are CVE and EUVD aliases only; aliases are never removed.
+
+**LLM enrichment (epic 6):**
+- Off by default and fail-open: any failure or a spent budget gives `None`, and the item publishes.
+- Every answer is stored in `llm_verdict` (task, vulnerability, input hash, prompt version, model) and reused. A published item never gets a regenerated answer. Bump the prompt version whenever a prompt changes.
+- AI-written text and codes always carry `(AI)` in the first `<p>`. Numbers, versions, CVE IDs and exploitation status never come from the LLM.
 
 **Security:**
 - Never log a feed token or a full feed path; access logs carry `endpoint_id`. Unknown or revoked token → `404`, never `401`/`403`.

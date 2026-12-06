@@ -64,6 +64,10 @@
 #   Epic 5 (starts when epic-4 is done; course correction 2026-11-21, readable bursts)
 #     Wave 13: 5-1 | 5-3 | 5-4
 #     Wave 14: 5-2                  (needs 5-1's one-liner and 5-4's unique entry names)
+#   Epic 6 (starts when epic-5 is done; course correction 2026-12-06, enrichment)
+#     Wave 15: 6-1 | 6-2
+#     Wave 16: 6-3                  (LLM foundation, AI summary and AI classification)
+#     Wave 17: 6-4                  (LLM context filter)
 #
 # Dependencies (story: needs):
 #   1-2: 1-1 · 1-3: 1-2 · 1-4: 1-2 · 1-5: 1-2, 1-3, 1-4 · 1-6: 1-5 · 1-7: 1-2, 1-3, 1-6 · 1-8: 1-2, 1-4
@@ -71,6 +75,7 @@
 #   3-1: 1-3, 1-6 · 3-2: 1-3, 3-1 · 3-3: 1-6 · 3-4: 3-1, 3-3 · 3-5: none
 #   4-1: 1-2, 1-3 · 4-2: 1-2
 #   5-1: 1-6 · 5-2: 5-1, 5-4 · 5-3: 4-1 · 5-4: 4-2
+#   6-1: 2-1, 4-1 · 6-2: 1-4, 5-1 · 6-3: 6-2 · 6-4: 6-3
 #
 # Caveats when running a wave in parallel:
 #   - Expect conflicts on shared files. Resolve uv.lock by rebasing and
@@ -81,6 +86,8 @@
 #       Wave 13 (5-1 | 5-3 | 5-4): docs/operations.md, CHANGELOG.md, README.md;
 #         5-1 owns the wave's only Alembic revision. 5-2's revision comes
 #         after 5-1's.
+#       Wave 15 (6-1 | 6-2): docs/sources.md, CHANGELOG.md; 6-2 owns the
+#         wave's only Alembic revision.
 #       Wave 9 (3-1 | 3-3): ci.yml (Valkey service vs Kustomize check),
 #         docs/operations.md, README.md. The example Valkey StatefulSet in 3-3
 #         must mount deploy/valkey/valkey.conf and users.acl from 3-1: rebase
@@ -131,3 +138,10 @@ development_status:
   5-3-held-back-count-in-cycle-summary: done
   5-4-reject-duplicate-product-names: done
   epic-5-retrospective: optional
+
+  epic-6: backlog
+  6-1-cert-eu-early-warning: backlog
+  6-2-readable-items-without-an-llm: backlog
+  6-3-llm-foundation-ai-summary-and-classification: backlog
+  6-4-llm-context-filter: backlog
+  epic-6-retrospective: optional

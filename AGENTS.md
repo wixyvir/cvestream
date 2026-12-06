@@ -29,7 +29,8 @@ docker build --target runtime -t cvestream:local .
 
 - Use **uv**, not poetry or pip: `uv add`, `uv sync --locked`, `uv run`. Never edit `uv.lock` by hand.
 - Python 3.14: never add `from __future__ import annotations`.
-- Layering is enforced by import-linter (`[tool.importlinter]`); `domain` imports only stdlib and `packaging`. Library ownership: `typer` only in `cli/`, `httpx` only in `sources/` and `http`, `sqlalchemy`/`alembic` only in `state/`, `starlette`/`uvicorn` only in `app/`, `valkey` only in `config/`.
+- Layering is enforced by import-linter (`[tool.importlinter]`); `domain` imports only stdlib and `packaging`. Library ownership: `typer` only in `cli/`, `httpx` only in `sources/` and `http`, `sqlalchemy`/`alembic` only in `state/`, `starlette`/`uvicorn` only in `app/`, `valkey` only in `config/`. The optional `llm` package (epic 6) reaches the network only through `cvestream.http`.
+- LLM enrichment is optional and fail-open; answers are cached in `llm_verdict` and frozen once published; AI-written values carry `(AI)`.
 - Outbound HTTP goes only through `cvestream.http` (`trust_env=False`, system trust store, retries live there and nowhere else).
 - Unknown is `None`, never `0`, `""` or `"n/a"`.
 - Free-text versions are parsed only by `domain/version.py`; `packaging` is the only third-party import allowed in `domain`.

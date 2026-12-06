@@ -38,16 +38,23 @@ This document provides the complete epic and story breakdown for cvestream, deco
 - FR-15: Per-endpoint "known-exploited only" option.
 - FR-16: A new endpoint starts with the vulnerabilities it would have matched in the last 7 days.
 - FR-17: Serve each endpoint as a valid RSS 2.0 feed, no Slack-specific markup, 14-day item window.
-- FR-18: Item title names the matched product and severity, with emoji markers (exploited, critical, severity raised, published today) beside the words; body shows CVE/EUVD IDs, first published and last updated dates, each source's CVSS score + version, KEV status with the date each list added it, affected versions, links to every source, leading with the facts a truncating reader must see.
+- FR-18: Item title names the matched product and severity, with emoji markers (exploited, critical, severity raised, published today) beside the words; body shows CVE/EUVD IDs, first published and last updated dates, each source's CVSS score + version, KEV status with the date each list added it, affected versions, links to every source, leading with the facts a truncating reader must see (severity, impact code, exploited, dates, matched product, description or summary).
 - FR-19: Publish once per endpoint; re-publish as `[UPDATE]` (new GUID) only when it becomes known-exploited or its severity band rises (including unknown → rated).
 - FR-20: Each feed URL contains an unguessable token; a token can be rotated, invalidating the old URL.
 - FR-21: Configuration comes from a key-value datastore (preferred) or a YAML file.
 - FR-22: CLI subcommands create, list, edit and delete endpoints, product entries, rules and tokens through the active provider; hand-editing YAML stays supported.
 - FR-23: Configuration changes apply at the next poll cycle without restart; invalid configuration → keep the last valid one and log the error.
 - FR-24: When sources disagree on CVSS, the highest score drives threshold, title severity and re-publish triggers; the item shows each source's score.
-- FR-25: Recall wins over volume: rules let through what they cannot rule out.
+- FR-25: Recall wins over volume: rules let through what they cannot rule out; the only judgment-based drop is the opt-in LLM context filter (FR-34), never for known-exploited vulnerabilities, always recorded.
 - FR-26: A vulnerability that first matches an endpoint after late data arrives is published as new on that endpoint.
 - FR-27: Opt-in per endpoint: a burst of 3 or more items of the same matched product and kind family in one cycle becomes one feed item (at most 5 members, most severe first); known-exploited vulnerabilities are never grouped.
+- FR-28: Impact code from a closed list on the facts line: KEV CWE → KEV name → LLM `(AI)` → none; fixed at decision time.
+- FR-29: CERT-EU's stated per-CVE CVSS score counts as a score; per-endpoint opt-in exempts CERT-EU-carried vulnerabilities from `require_score`.
+- FR-30: Descriptions over the configured limit are cut at a sentence boundary, full text further down.
+- FR-31: Provenance line at the end of each item, fixed at decision time.
+- FR-32: Optional, provider-agnostic (OpenAI-compatible) LLM, off by default, fail-open.
+- FR-33: AI summary (`on_overflow` | `always`, product override), once per vulnerability, frozen once published.
+- FR-34: Per-endpoint LLM context filter (applies / doubtful / does not apply), annotate or drop, known-exploited annotate-only, drops recorded.
 
 ### NonFunctional Requirements
 
@@ -57,6 +64,7 @@ This document provides the complete epic and story breakdown for cvestream, deco
 - NFR-4 Operability: per-poll logs with per-source result, per-endpoint item counts, pass-throughs on unknown score/versions; source failures visible in logs.
 - NFR-5 Source resilience: one adapter per source, contract tests, unexpected payloads logged as source errors, never crash the daemon.
 - NFR-6 Availability: best effort, no SLA (single replica).
+- NFR-7 Data egress: only advisory text goes to the LLM provider; context descriptors only for FR-34; calls bounded by timeout and per-run budget.
 
 ### Additional Requirements
 
@@ -104,16 +112,23 @@ None. cvestream has no user interface (architecture.md: "Frontend Architecture: 
 - FR-15: Epic 1 (Story 1.2) - KEV-only
 - FR-16: Epic 1 (Story 1.5) - 7-day backfill
 - FR-17: Epic 1 (Story 1.6) - RSS 2.0 feed, 14-day window
-- FR-18: Epic 1 (Story 1.6) - item title and body; Epic 5 (Story 5.1) - title markers, compact body
+- FR-18: Epic 1 (Story 1.6) - item title and body; Epic 5 (Story 5.1) - title markers, compact body; Epic 6 (Stories 6.2, 6.3) - impact code, truncation, summary
 - FR-19: Epic 1 (Story 1.5) - publish once, `[UPDATE]` triggers
 - FR-20: Epic 1 (Stories 1.3, 1.6) - token in URL; Epic 3 (Story 3.2) - rotation by CLI
 - FR-21: Epic 1 (Story 1.3) - YAML provider; Epic 3 (Story 3.1) - Valkey provider
 - FR-22: Epic 3 (Story 3.2) - CLI CRUD
 - FR-23: Epic 1 (Stories 1.3, 1.6) - hot reload, keep last valid; Epic 3 (Story 3.1) - for Valkey
 - FR-24: Epic 1 (Story 1.2) - highest score drives decisions
-- FR-25: Epic 1 (Story 1.2) - recall first; Epic 4 (Story 4.1) - require_score opt-out
+- FR-25: Epic 1 (Story 1.2) - recall first; Epic 4 (Story 4.1) - require_score opt-out; Epic 6 (Story 6.4) - context-filter drop exception
 - FR-26: Epic 1 (Story 1.5) - late match published as new
 - FR-27: Epic 5 (Story 5.2) - burst grouping
+- FR-28: Epic 6 (Stories 6.2, 6.3) - impact code
+- FR-29: Epic 6 (Story 6.1) - CERT-EU early warning
+- FR-30: Epic 6 (Story 6.2) - description truncation
+- FR-31: Epic 6 (Story 6.2) - provenance line
+- FR-32: Epic 6 (Story 6.3) - LLM foundation
+- FR-33: Epic 6 (Story 6.3) - AI summary
+- FR-34: Epic 6 (Story 6.4) - LLM context filter
 
 ## Epic List
 
@@ -141,6 +156,11 @@ Enhancements to the matching engine and scoring rules based on real-world usage:
 
 The team reads its channel faster: each Slack message shows the severity, the exploited status, the matched product and the start of the description before Slack cuts it; emoji in the title flag exploited, critical, raised and same-day vulnerabilities; an endpoint can group a burst of same-product items into one message; held-back items are counted; duplicate product names are rejected.
 **FRs covered:** FR-18 (amended), FR-27. NFR-4 (held-back count).
+
+### Epic 6: Enrichment for non-security readers
+
+Developers understand an item at a glance: an impact code says what a CVE leads to, long descriptions end cleanly inside the Slack window or are summarised by an optional LLM, and each item says where its enrichment came from. CERT-EU warnings reach endpoints that require a score, and an endpoint can describe its context so the LLM flags (or, on request, drops) CVEs that cannot apply. Every LLM feature is optional, works with any OpenAI-compatible provider, and never blocks or re-posts an item.
+**FRs covered:** FR-18 (amended), FR-25 (amended), FR-28 to FR-34. NFR-4 (new counters), NFR-7.
 
 ## Epic 1: Filtered vulnerability feed from EUVD and KEV
 
@@ -719,3 +739,197 @@ Added from GitHub issue wixyvir/cvestream#48 (decision D2 in the review of wixyv
 **Then** it is accepted (the workaround documented for exact entries keeps working)
 
 Documentation: `docs/configuration.md` (remove the "not rejected yet" note), CHANGELOG (a contract tightening: configs that load today can be rejected).
+
+## Epic 6: Enrichment for non-security readers
+
+Built from the party-mode session of 2026-12-06 (sprint change proposal 2026-12-06, epic 6). Stories 6.1 and 6.2 need no LLM. Story 6.4 needs 6.3.
+
+### Story 6.1: CERT-EU early warning
+
+As a channel subscriber on an endpoint with `require_score: true`,
+I want CERT-EU advisories to reach me without waiting for EUVD's score,
+so that the early warning epic 2 built still arrives early.
+
+**Acceptance criteria:**
+
+**Given** a CERT-EU advisory whose markdown says "The vulnerability **CVE-X** …, with a CVSS score of N" (recorded fixtures `cert_eu_2026_019_single_cve.json`, `cert_eu_2026_018_multi_cve_revised.json`, `cert_eu_2025_008_cve_blocks.json`)
+**When** the adapter builds the record for CVE-X
+**Then** the record carries `Sourced(CvssScore(N, version=None), "cert_eu", …)`, with N to one decimal place. The score is taken only from a sentence or bullet that names that record's CVE; an advisory without such a sentence (`cert_eu_2025_029_no_cve.json`) or with an ambiguous one gives no score (`None`)
+
+**Given** an endpoint with `cert_eu_early_warning: true` and `require_score: true`
+**When** a vulnerability with at least one `cert_eu` record and no score matches its products
+**Then** it is not held back by `require_score`. `min_cvss` behaves as today: unscored passes, a known score is compared
+
+**Given** the v1 contract
+**When** `cert_eu_early_warning: bool = False` is added to `Rules` and `EndpointConfig`
+**Then** the default changes nothing, the schema is regenerated (`SCHEMA_VERSION` stays `1`), and the Valkey endpoint JSON accepts the field
+
+**Given** a CERT-EU-stated score that EUVD later lowers or raises
+**When** the band is computed
+**Then** the highest score drives it (FR-24) and every source's score is shown; no new re-publish trigger is added
+
+Documentation: `docs/sources.md` (stated score, attribution rule), `docs/configuration.md` (the opt-in, the trade-off paragraph under `require_score`), `endpoints.example.yaml`, CHANGELOG (behaviour change: CERT-EU items can now be scored without the opt-in).
+
+### Story 6.2: Readable items without an LLM
+
+As a developer reading the channel,
+I want a short code saying what a vulnerability leads to, a description that ends on a whole sentence inside the Slack window, and a note saying where derived values came from,
+so that I understand an item at a glance and never read half a version list.
+
+**Acceptance criteria (impact code, FR-28):**
+
+**Given** a CISA KEV entry with `cwes` (recorded fixture)
+**When** it is normalized
+**Then** its CWE IDs are kept on the record as a provenance-carrying value; a missing or empty `cwes` gives `None`
+
+**Given** a vulnerability
+**When** `domain/classification.py` classifies it
+**Then** it returns one code from the closed list `RCE`, `PRIVESC`, `AUTH-BYPASS`, `INFO-LEAK`, `TAMPERING`, `DOS`, together with its source:
+- `kev_cwe`, from a CWE → code table (unambiguous CWEs only, e.g. CWE-77/78/94/502 → `RCE`, CWE-269 → `PRIVESC`, CWE-287/306 → `AUTH-BYPASS`, CWE-200 → `INFO-LEAK`, CWE-400 → `DOS`);
+- otherwise `kev_name`, from unambiguous words in `vulnerabilityName` ("Remote Code Execution", "Privilege Escalation", "Authentication Bypass", "Information Disclosure", "Denial-of-Service");
+- otherwise `None`.
+
+With several CWEs, the most severe code wins (`RCE` > `PRIVESC` > `AUTH-BYPASS` > `INFO-LEAK` > `TAMPERING` > `DOS`). Ambiguous weaknesses (buffer overflow, use-after-free) give `None`
+
+**Given** a decision
+**When** it is recorded
+**Then** the code and its source are stored on `publication` (new nullable columns, the story's only Alembic revision, upgrade and downgrade tested) and never recomputed; existing rows are `NULL` and show no code
+
+**Given** a stored code
+**When** the item is rendered
+**Then** the facts line reads `<band> · <code> · CVSS …`, and the code is left out when it is `NULL`
+
+**Acceptance criteria (truncation, FR-30):**
+
+**Given** the setting `render.description_max_chars` (one static setting, default chosen so the Tomcat golden of story 5.1 still fits)
+**When** a description is at most that long
+**Then** it is rendered byte-identical to today
+
+**Given** a longer description
+**When** it is rendered in the first `<p>`
+**Then** it is cut at the last sentence end (`.`, `!` or `?` followed by a space) within the limit, otherwise at the last word boundary, and ends with `…`. The full description follows in a later `<p>` labelled `Full description:`
+
+**Acceptance criteria (provenance, FR-31):**
+
+**Given** a single item
+**When** it is rendered
+**Then** its body ends with a `<p>` such as `Provenance: code KEV CWE-78 · text EUVD, truncated`, built only from values stored at decision time and from the render-time text mode, so it never changes after publication; a group item (story 5.2) carries none
+
+**Acceptance criteria (stability and counters):**
+
+**Given** a feed rendered twice from the same state
+**When** nothing changed
+**Then** the XML and the ETag are identical
+
+**Given** a cycle
+**When** `cycle.summary` is logged
+**Then** it has `classification` counts per source (`kev_cwe`, `kev_name`, `llm`, `none`) and `description` counts per mode (`verbatim`, `truncated`; story 6.3 adds `summary`), zeros included
+
+Documentation: architecture (the rendering rules; the story 5.1 rule "full description, never cut on the server" is replaced), `docs/operations.md` (item format, the code list and its sources, the provenance line, the counters), `docs/configuration.md` and `settings.example.yaml` (`render.description_max_chars`), `docs/sources.md` (KEV `cwes`), CHANGELOG.
+
+### Story 6.3: LLM foundation, AI summary and AI classification
+
+As the operator and as a developer reading the channel,
+I want an optional LLM, on any OpenAI-compatible provider, that summarises long advisories and fills the impact code when KEV has no data, without ever blocking the pipeline,
+so that most items say what they lead to in plain words.
+
+**Acceptance criteria (foundation, FR-32):**
+
+**Given** the settings
+**When** `llm.enabled` is false (the default)
+**Then** no request is made (respx asserts zero calls) and every enrichment is `None`
+
+**Given** `llm.enabled: true` with `base_url`, `model`, `api_key` (through `CVESTREAM_LLM__API_KEY_FILE`), `timeout` and `max_calls_per_run`
+**When** a task asks for a completion
+**Then**:
+- the request is a chat completion sent through `cvestream.http` (`trust_env=False`, system trust store, the existing retry policy);
+- the response is validated with a Pydantic model;
+- a timeout, a 4xx/5xx, a 429 after retries, invalid JSON or a schema mismatch gives `None` and an `llm.failed` log, and never raises out of the pipeline
+
+**Given** a run
+**When** `max_calls_per_run` is reached
+**Then** the remaining tasks get `None` (`llm.budget_exhausted` logged once) and their items publish without enrichment
+
+**Given** a task, a vulnerability, an input hash, a prompt version and a model
+**When** the same key is asked again
+**Then** the stored answer in the new `llm_verdict` table is reused without an HTTP call. Each row keeps the model, the prompt version, the input hash, the output and the time: it is the audit trail
+
+**Given** the pipeline thread
+**When** it needs completions
+**Then** it calls an injected `Enricher` port. `app/` implements the port by submitting the coroutines to the running loop and waiting with a timeout. The calls happen after matching and before `State.transaction()` opens, and the verdicts and their references on `publication` are written inside that transaction (one Alembic revision)
+
+**Given** import-linter
+**When** the contracts run
+**Then** `cvestream.llm` sits in the `config | sources | state` layer and does not import httpx directly
+
+**Given** the tests
+**When** they run
+**Then** success responses come from recorded provider responses (respx), transport-error cases use synthetic fixtures (the documented exception in `project-context.md`), and a `live` test calls the provider only when the key is set
+
+**Acceptance criteria (AI summary, FR-33):**
+
+**Given** `llm.summary` set to `off`, `on_overflow` (the default once the LLM is enabled) or `always`, overridable by a product entry's `summary` field (v1 contract, schema regenerated)
+**When** an item is decided and its first matched entry's effective setting asks for a summary (`on_overflow`: the description is longer than `render.description_max_chars`)
+**Then** the summary task runs once per vulnerability and description hash. Every endpoint reuses it
+
+**Given** a model answer
+**When** it is validated
+**Then** it must be JSON `{"summary": "…"}`, at most 220 characters, and contain no version-like token (`\d+\.\d+`), no CVE ID, no URL and no exploitation wording. Otherwise it is rejected and the item falls back to story 6.2's truncation
+
+**Given** a decision with an accepted summary
+**When** it is recorded and rendered
+**Then** the publication references that `llm_verdict` row, and the first `<p>` shows `Summary (AI): …` in place of `Description:`. The verbatim description follows after the fold, and the provenance line names the model and the prompt version
+
+**Given** a published item
+**When** the description changes later
+**Then** the published item keeps its summary. Only a later `[UPDATE]` decision (`kev` or `band-*`) whose description hash differs gets a new summary
+
+**Acceptance criteria (AI classification, FR-28):**
+
+**Given** `llm.classify: true` and a vulnerability that story 6.2's chain leaves at `None`
+**When** it is decided
+**Then** the classify task asks for one code from the closed list. An answer outside the list gives `None`. An accepted code is stored with source `llm` and shown as `<code> (AI)`; a deterministic code never triggers a call
+
+**Given** a cycle
+**When** `cycle.summary` is logged
+**Then** it has `llm` counts (`calls`, `cache_hits`, `failures`, `budget_exhausted`) and `description` gains `summary`
+
+Documentation: architecture (the LLM section), `docs/configuration.md` (settings, data egress, self-hosted providers, the product `summary` field), `docs/operations.md` (`(AI)` marker, `Summary (AI):`), `settings.example.yaml`, `endpoints.example.yaml`, README, CHANGELOG.
+
+### Story 6.4: LLM context filter
+
+As a team lead,
+I want to describe what we run and have CVEs that cannot apply flagged or dropped,
+so that the channel shows what concerns us.
+
+**Acceptance criteria:**
+
+**Given** an endpoint with `llm_context: {description, on_not_applicable: annotate | drop, on_doubtful: annotate | ignore}` (v1 contract, schema regenerated; a product entry may override `on_not_applicable`)
+**When** a vulnerability passes every other rule for that endpoint
+**Then** the context task judges it from the source text (never from a story 6.3 summary) as `applies`, `doubtful` or `not_applicable`, with a reason of at most 100 characters. The answer is cached per vulnerability, input hash and context hash
+
+**Given** a `not_applicable` verdict and `on_not_applicable: drop`
+**When** the vulnerability is not known-exploited
+**Then** it is not published, and a `suppression` row (endpoint, vulnerability, verdict, time) is written in the run's transaction (Alembic revision)
+
+**Given** a known-exploited vulnerability
+**When** the verdict is `not_applicable` or `doubtful`
+**Then** it is published, annotated, whatever the mode. A suppressed vulnerability that later becomes known-exploited is published as new
+
+**Given** an annotation
+**When** the item is rendered
+**Then** the facts line shows `context: doubtful (AI)` or `context: not applicable (AI)`, and the reason follows after the fold
+
+**Given** an LLM failure or a spent budget
+**When** the filter would run
+**Then** the item is published without annotation and is never dropped
+
+**Given** a cycle
+**When** `cycle.summary` is logged
+**Then** it has per-endpoint `context` counts (`applies`, `doubtful`, `not_applicable`, `dropped`). In annotate mode, `not_applicable` is the shadow count to review before enabling drop
+
+**Given** `endpoints.example.yaml` and the JSON Schema
+**When** `llm_context` is documented
+**Then** both say plainly that the descriptor and the matched product names are sent to the configured LLM provider. The daemon logs `config.llm_context_ignored` when an endpoint sets it while the LLM is disabled
+
+Documentation: `docs/configuration.md` (egress, shadow-mode advice), `docs/operations.md`, `docs/config-contract.md`, README, CHANGELOG.
