@@ -15,7 +15,7 @@ As a channel subscriber on an endpoint with `require_score: true`,
 I want CERT-EU advisories to reach me without waiting for EUVD's score,
 so that the early warning epic 2 built still arrives early.
 
-Comes from the party-mode session of 2026-12-06 (`_bmad-output/planning-artifacts/sprint-change-proposal-2026-12-06-epic-6-enrichment.md`, "Problem 2"). The team's endpoints set `require_score: true` (story 4.1). The `cert_eu` adapter writes no score (`scores=()`), so every CERT-EU-only vulnerability is held back until EUVD scores it, and the ~7.5 h PHP2Shell head start of epic 2 is lost on those endpoints. CERT-EU's own text often states the score ("The vulnerability **CVE-2026-110264**, with a CVSS score of 10, ..."): 4 of the 5 recorded fixtures do. This story reads that score and adds a per-endpoint opt-in for the advisories that state none. Story 6.1 covers **FR-29** only. FR-30 and FR-31 belong to story 6.2.
+Comes from the party-mode session of 2026-12-06 (`_bmad-output/planning-artifacts/sprint-change-proposal-2026-12-06-epic-6-enrichment.md`, "Problem 2"). The team's endpoints set `require_score: true` (story 4.1). The `cert_eu` adapter writes no score (`scores=()`), so every CERT-EU-only vulnerability is held back until EUVD scores it, and the ~7.5 h PHP2Shell head start of epic 2 is lost on those endpoints. CERT-EU's own text often states the score ("The vulnerability **CVE-2026-110264**, with a CVSS score of 10, ..."): 3 of the 4 recorded advisories do (2026-019, 2026-018 and 2025-008; 2025-029 has none). The sprint change proposal's "4 of 5" figure counted the RSS fixture and is inaccurate. This story reads that score and adds a per-endpoint opt-in for the advisories that state none. Story 6.1 covers **FR-29** only. FR-30 and FR-31 belong to story 6.2.
 
 ## TL;DR
 
@@ -55,7 +55,7 @@ Comes from the party-mode session of 2026-12-06 (`_bmad-output/planning-artifact
 
 5. **Config contract (v1, additive).** `EndpointConfig.cert_eu_early_warning` is a strict `bool` (default `False`) with a `description` that names the trade-off. `to_domain()` passes it to `Rules(cert_eu_early_warning=...)`. `cert_eu_early_warning: "yes"` and `1` are rejected with the path `endpoints.0.cert_eu_early_warning`. `schemas/config-v1.json` is regenerated with `uv run cvestream config schema` in the same commit as the model change, and `SCHEMA_VERSION` stays `1`. `endpoints.example.yaml` documents the field, and `uv run cvestream config validate endpoints.example.yaml` passes.
 
-6. **Highest score wins, no new trigger (FR-24, FR-19).** When CERT-EU states a score and EUVD later gives a different one, the band comes from the highest score, and the body's `CVSS:` field lists each source (`9.2 (CVSS 4.0, euvd); 9.2 (CVSS unknown, cert_eu)`, existing `_cvss()` rendering). A band rise still re-publishes as `band-<band>`, as today. A score change inside a band, or a lower score from a later source, re-publishes nothing. `domain/publication.py` is not changed.
+6. **Highest score wins, no new trigger (FR-24, FR-19).** When CERT-EU states a score and EUVD later gives a different one, the band comes from the highest score, and the body's `CVSS:` field lists each source (`9.2 (CVSS unknown, cert_eu); 9.2 (CVSS 4.0, euvd)`, existing `_cvss()` rendering; the order follows `build_vulnerability()`, which sorts records by `(source, record_id)`, so a test should check that each part is present rather than the exact string). A band rise still re-publishes as `band-<band>`, as today. A score change inside a band, or a lower score from a later source, re-publishes nothing. `domain/publication.py` is not changed.
 
 7. **Pipeline evidence.**
    - **PHP2Shell (`tests/integration/test_cert_eu_php2shell.py`), rewritten.** Run 1 (CERT-EU alone) publishes three `new` items: 109618 and 109619 with `Band.CRITICAL`, and 115560 with `Band.UNKNOWN`. Run 2 (EUVD, 9.2 for both) decides nothing, because the band does not rise. Three CVEs stay three vulnerabilities, runs 3 and 4 still decide nothing, and `publish.skipped` stays silent. The feed titles assert the new state.
@@ -85,7 +85,7 @@ Comes from the party-mode session of 2026-12-06 (`_bmad-output/planning-artifact
   - [ ] 3.3 Run `uv run cvestream config schema`, commit `schemas/config-v1.json` with the model change, and check with `uv run cvestream config schema --check`.
 
 - [ ] **Task 4: Tests** (AC: 1 to 7; cases under "Testing requirements")
-  - [ ] 4.1 `tests/contract/cert_eu/test_cert_eu.py`: new section `# --- stated CVSS score (FR-29, story 6.1) ---` with the per-fixture cases and the attribution edge cases. Update `test_a_multi_cve_advisory_gives_one_record_per_cve` (it asserts `record.scores == ()` for all three CVEs) and `test_live_rss_matches_the_recorded_shape` (it asserts `record.scores == ()` for every live record). Add a test that `cert_eu.NAME == matcher.EARLY_WARNING_SOURCE`.
+  - [ ] 4.1 `tests/contract/cert_eu/test_cert_eu.py`: new section `# --- stated CVSS score (FR-29, story 6.1) ---` with the per-fixture cases and the attribution edge cases. Update `test_a_multi_cve_advisory_gives_one_record_per_cve` (it asserts `record.scores == ()` for all three CVEs) and `test_live_rss_matches_the_recorded_shape` (it asserts `record.scores == ()` for every live record). Add a test that `cert_eu.NAME == matcher.EARLY_WARNING_SOURCE`, but commit it with the matcher change (suggested commit 2), since `EARLY_WARNING_SOURCE` does not exist before it.
   - [ ] 4.2 `tests/unit/domain/conftest.py`: add a `record_sources: Iterable[str] = ()` keyword to `make_vulnerability` that builds `records=tuple(RecordRef(source, f"{source}:1") for source in record_sources)`. Keep every existing default.
   - [ ] 4.3 `tests/unit/domain/test_matcher.py`: add a `cert_eu_early_warning: bool = False` keyword to the `_endpoint()` helper. Add a section `# --- cert_eu_early_warning (FR-29, story 6.1) ---` after the `require_score` and drop-reason sections.
   - [ ] 4.4 `tests/unit/domain/test_endpoint.py`: `assert rules.cert_eu_early_warning is False` in `test_rules_default_to_no_filtering`.
@@ -159,13 +159,13 @@ The vulnerability **CVE-2026-109618** (GHSA-w8hw-w9fx-j79w), with a CVSS score o
 **[New]** There is no detail available about the vulnerability **CVE-2026-115560** which could lead to remote code execution.
 ```
 
-Suggested shapes, a starting point to test. A scratch run of this sketch on the four recorded advisories gave exactly the values in AC 1. It also matched `CVSS v3.1 score of 9.8`, `cvss base score of 10.` and `CVSSv4 score of 9.3`, and rejected `score of 12`. Test CVE IDs need at least 4 digits after the year (`CVE-2026-1234`), or `_cve_ids()` ignores them.
+Suggested shapes, a starting point to test. A scratch run of this sketch on the four recorded advisories gave exactly the values in AC 1. It also matched `CVSS v3.1 score of 9.8`, `cvss base score of 10.` and `CVSSv4 score of 9.3`, and rejected `score of 12` and `score of 100` (the whole number is captured, then range-checked). Test CVE IDs need at least 4 digits after the year (`CVE-2026-1234`), or `_cve_ids()` ignores them.
 
 ```python
 # "with a CVSS score of 9.2"; also "CVSS v3.1 score", "CVSS base score" (Q5).
 _SCORE_PHRASE = re.compile(
     r"\bwith\s+a\s+CVSS(?:\s*v?\d+(?:\.\d+)?)?\s+(?:base\s+)?score\s+of\s+"
-    r"(?P<score>\d{1,2}(?:\.\d+)?)(?![\d.]\d)",
+    r"(?P<score>\d+(?:\.\d+)?)(?!\.?\d)",
     re.IGNORECASE,
 )
 # A sentence ends with . ! or ? followed by whitespace. "9.2," and "v1.2" never split.
@@ -200,7 +200,7 @@ def _stated_scores(markdown: str) -> dict[str, float]:
 - Work line by line. The recorded advisories write each paragraph and each bullet on one line, and a bullet's text is one unit. A score phrase and its CVE in different lines (or in different sentences of one line) are never paired. That is the safe direction: no score rather than the wrong score.
 - `_cve_ids()` is reused, so the CVE format and casing match the record IDs exactly.
 - Only `**` is stripped before matching. `_clean_markdown()` also strips `[n]` markers and trailing punctuation, which is not needed here.
-- An out-of-range value (`with a CVSS score of 12`) is ignored, as EUVD's adapter does for a score outside 0 to 10 (`docs/sources.md`, "Unscored records").
+- An out-of-range value (`with a CVSS score of 12`, `with a CVSS score of 100`) is ignored, as EUVD's adapter does for a score outside 0 to 10 (`docs/sources.md`, "Unscored records").
 - The front matter has no CVSS phrase. The `# References` section is not excluded: a phrase there would still name its own CVE.
 - Content hash: a record that now carries a score has a new content hash. Nothing re-fetches old advisories at deployment, because the cursor is persisted, so nothing is posted again. A later **revision** of an advisory already published as "severity unknown" brings the score in and gives a `band-<band>` `[UPDATE]`. That is the existing FR-19 rule (unknown → rated counts as a rise), not a new trigger (Q7).
 
@@ -266,6 +266,7 @@ cert_eu_early_warning: bool = Field(
 | repeated agreement | two clean sentences, both 10 | `10.0` |
 | clean wins over ambiguous | one two-CVE sentence plus one clean sentence for CVE-A | A gets the clean value, B `()` |
 | out of range | "with a CVSS score of 12" | `()` |
+| out of range: 100 | "with a CVSS score of 100," and "with a CVSS score of 100." | `()` (never `10.0`) |
 | fenced | the phrase inside a fenced block | `()` |
 | variant phrase | "with a CVSS v3.1 score of 9.8", "with a cvss base score of 9.8" | `9.8`, version `None` |
 | decimal and period | "with a CVSS score of 10." at the end of a sentence | `10.0` |
@@ -273,7 +274,7 @@ cert_eu_early_warning: bool = Field(
 
 - Update `test_a_multi_cve_advisory_gives_one_record_per_cve`: replace `assert record.scores == ()` with the per-CVE expectations, or move them to the new section and assert only `kev` and `epss` there.
 - Update the live test `test_live_rss_matches_the_recorded_shape`: every score is a `cert_eu` score with `version is None` and `0.0 <= score <= 10.0`, and a record has at most one score. Optionally assert `2026-019:CVE-2026-110264` → `10.0` in `test_live_single_cve_advisory` (live content may be revised: keep it tolerant).
-- `test_the_source_name_matches_the_early_warning_source`: `assert cert_eu.NAME == matcher.EARLY_WARNING_SOURCE`.
+- `test_the_source_name_matches_the_early_warning_source`: `assert cert_eu.NAME == matcher.EARLY_WARNING_SOURCE`. It goes in commit 2 with the constant, so that commit 1 passes the gates on its own.
 - Fixture rule: no new fixture file is needed. The four recorded advisories cover the real shapes, and the edge cases are derived payloads, as in `test_cve_ids_are_case_insensitive_unique_and_whole`.
 
 **Matcher (`tests/unit/domain/test_matcher.py`).** Use `make_vulnerability(description="PHP flaw", record_sources=("cert_eu",), ...)` and `PHP = ProductEntry(name="php")`. Assert the `match_outcome()` result.
@@ -322,7 +323,7 @@ def _cert_eu(
   - Run 1: `{d.primary_id: d.band for d in first.decisions} == {"CVE-2026-109618": Band.CRITICAL, "CVE-2026-109619": Band.CRITICAL, "CVE-2026-115560": Band.UNKNOWN}`, with the same `new` GUIDs.
   - Run 2: `second.decisions == ()`.
   - Assert the run 2 feed titles from the actual renderer output: three items, two with the 🔴 marker and "critical", and the title product from EUVD data after the merge. Keep the comments truthful: the docstring and the step comments still say "EUVD catches up ... published once more, critical", so change them.
-  - Optionally assert that the run 2 body of 109618 lists both scores (`9.2 (CVSS 4.0, euvd)` and `9.2 (CVSS unknown, cert_eu)`).
+  - Optionally assert that the run 2 body of 109618 lists both scores (`9.2 (CVSS unknown, cert_eu)` and `9.2 (CVSS 4.0, euvd)`, in that order; check each part is present).
 - Add `test_php2shell_without_a_stated_score_updates_when_euvd_scores_it`: serve a copy of the recorded 2026-018 JSON with `", with a CVSS score of 9.2"` removed from `content_markdown`, and keep the old assertions: three unknown `new` items, two `band-critical` updates, and the old titles. Factor the respx setup so both tests share it (`_cert_eu()` takes the payload bytes).
 
 **Config (`tests/unit/config/test_models.py`).** Existing helpers: `_endpoint(**overrides)`, `_document()`, `_only_endpoint()`. Add `test_cert_eu_early_warning_maps_to_the_domain`: `_only_endpoint(cert_eu_early_warning=True).to_domain().rules == Rules(cert_eu_early_warning=True)`. Add the ids `"early-warning-string"` and `"early-warning-int"`.
@@ -333,7 +334,7 @@ Testing rules that apply: domain tests are pure (no DB, no mocks); `FakeClock` o
 
 `docs/sources.md`, CERT-EU section, replace the "Scores and KEV" bullet:
 
-> - **Scores and KEV.** CERT-EU has no score field. When the advisory text states a score for a CVE ("The vulnerability **CVE-2026-110264**, with a CVSS score of 10, ..."), that CVE's record carries it as a `cert_eu` score with an unknown CVSS version (`10.0 (CVSS unknown, cert_eu)` in the item). The score is taken only from a sentence or bullet that names exactly one CVE and states exactly one score, and only when every such sentence agrees. Otherwise, or when the number is outside 0 to 10, `scores` stays empty (unknown, never `0`). The highest score of all sources drives the band (FR-24), so a later EUVD score can raise it but never lower it. 4 of the 5 advisories recorded in `tests/fixtures/cert_eu/` state a score. No KEV data.
+> - **Scores and KEV.** CERT-EU has no score field. When the advisory text states a score for a CVE ("The vulnerability **CVE-2026-110264**, with a CVSS score of 10, ..."), that CVE's record carries it as a `cert_eu` score with an unknown CVSS version (`10.0 (CVSS unknown, cert_eu)` in the item). The score is taken only from a sentence or bullet that names exactly one CVE and states exactly one score, and only when every such sentence agrees. Otherwise, or when the number is outside 0 to 10, `scores` stays empty (unknown, never `0`). The highest score of all sources drives the band (FR-24), so a later EUVD score can raise it but never lower it. 3 of the 4 advisories recorded in `tests/fixtures/cert_eu/` state a score. No KEV data.
 
 `docs/sources.md`, "Assumed risks", add:
 
@@ -367,7 +368,7 @@ Testing rules that apply: domain tests are pure (no DB, no mocks); `FakeClock` o
 
 ### Changed
 
-- CERT-EU advisories that state a CVSS score for a CVE ("with a CVSS score of N") now give that CVE a `cert_eu` score (CVSS version unknown), on every endpoint and without the new rule. Such items are no longer "severity unknown", and a later EUVD score in the same band no longer publishes an `[UPDATE]`. Nothing is posted again at deployment.
+- CERT-EU advisories that state a CVSS score for a CVE ("with a CVSS score of N") now give that CVE a `cert_eu` score (CVSS version unknown), on every endpoint and without the new rule. Such items are no longer "severity unknown", and a later EUVD score in the same band no longer publishes an `[UPDATE]`. Nothing is posted again at deployment. A later revision of an advisory already published as severity unknown now brings its stated score and publishes one severity-raised `[UPDATE]` (existing rule).
 ```
 
 Story 6.2 adds its own entries under the same `[Unreleased]` headings: keep both.
@@ -419,8 +420,8 @@ No new dependency, no `uv add`, no `uv.lock` change. Stdlib `re` only. Pydantic 
 
 `main` is at `d84cd7a docs(epic-6): add epic 6 by course correction`, after `deafda0 chore(sprint): sync sprint status ...`, `ce44b22 chore(release): v0.2.0` and Dependabot merges. `cert_eu.py`, `matcher.py`, `endpoint.py` and `models.py` have not changed since the epic 5 merges. Commit style: Conventional Commits scoped `(story-6.1)`, one concern per commit, never squashed. Suggested commits:
 
-1. `feat(story-6.1): read the CVSS score CERT-EU states per CVE`: `cert_eu.py` and its contract tests, plus the PHP2Shell integration rewrite.
-2. `feat(story-6.1): add the cert_eu_early_warning endpoint rule`: domain, matcher, contract, regenerated schema, and the matcher, config and pipeline tests.
+1. `feat(story-6.1): read the CVSS score CERT-EU states per CVE`: `cert_eu.py` and its stated-score contract tests, plus the PHP2Shell integration rewrite.
+2. `feat(story-6.1): add the cert_eu_early_warning endpoint rule`: domain, matcher, contract, regenerated schema, and the matcher, config and pipeline tests, plus `test_the_source_name_matches_the_early_warning_source`.
 3. `docs(story-6.1): document the CERT-EU stated score and early warning`: `docs/`, `endpoints.example.yaml`, `CHANGELOG.md`.
 4. `docs(story-6.1): amend planning docs for CERT-EU early warning`: `architecture.md`, `project-context.md`, `epics.md`.
 5. `chore(story-6.1): ...`: story file and sprint status.
