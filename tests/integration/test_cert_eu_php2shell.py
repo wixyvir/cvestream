@@ -66,15 +66,19 @@ def _recorded(*parts: str) -> bytes:
 
 
 async def _cert_eu(
-    respx_mock: respx.MockRouter, clock: FakeClock, cursor: str | None
+    respx_mock: respx.MockRouter,
+    clock: FakeClock,
+    cursor: str | None,
+    payload: bytes | None = None,
 ) -> tuple[SourceOutcome, int]:
     """The CERT-EU outcome and the number of advisory requests it made."""
+    if payload is None:
+        payload = _recorded("cert_eu", "cert_eu_2026_018_multi_cve_revised.json")
     respx_mock.get(RSS_URL).respond(
         200, content=_recorded("cert_eu", "cert_eu_rss.xml")
     )
     route = respx_mock.get(JSON_URL.format(serial="2026-018")).respond(
-        200,
-        content=_recorded("cert_eu", "cert_eu_2026_018_multi_cve_revised.json"),
+        200, content=payload
     )
     async with _http() as http:
         result = await CertEuAdapter(http, clock).fetch(cursor)
@@ -122,9 +126,89 @@ async def test_php2shell_goes_from_cert_eu_to_euvd(
     state.migrate()
     provider = _Provider()
     with capture_logs() as logs:
-        # Run 1: CERT-EU alone. One `new` item per CVE, severity unknown.
+        # Run 1: CERT-EU alone. One `new` item per CVE; the two whose advisory
+        # sentence states 9.2 are already critical (FR-29, story 6.1), the third
+        # stays severity unknown.
         fake_clock.set(CERT_EU_NOW)
         cert_eu, requests = await _cert_eu(respx_mock, fake_clock, CERT_EU_CURSOR)
+        assert requests == 1
+        first = cycle(state, provider, SNAPSHOT, [cert_eu], fake_clock).run
+        assert [d.kind for d in first.decisions] == ["new"] * 3
+        assert {d.primary_id: d.band for d in first.decisions} == {
+            "CVE-2026-109618": Band.CRITICAL,
+            "CVE-2026-109619": Band.CRITICAL,
+            "CVE-2026-115560": Band.UNKNOWN,
+        }
+        assert {d.guid for d in first.decisions} == {
+            f"cvestream:team-php:{cve}:new" for cve in CVES
+        }
+        assert _php2shell_vulnerabilities(state) == sorted(CVES)
+
+        # Run 2: EUVD catches up on two of the three CVEs with the same 9.2.
+        # Each is merged into the CERT-EU vulnerability, but the band does not
+        # rise, so nothing is decided or published again.
+        respx_mock.clear()
+        fake_clock.set(EUVD_NOW)
+        euvd = await _euvd(respx_mock, fake_clock)
+        second = cycle(state, provider, SNAPSHOT, [euvd], fake_clock).run
+        assert second.decisions == ()
+        # three CVEs stay three vulnerabilities: no merge across CVEs, EUVD merged
+        assert _php2shell_vulnerabilities(state) == sorted(CVES)
+        titles = _titles(second.feeds["team-php"].xml)
+        # The title names a product only from EUVD data, never from CERT-EU prose.
+        # The two stated-score items carry the red circle (critical band) from
+        # their decision time; the `new` items got no freshness marker because
+        # the CERT-EU records carry no `published_at`.
+        assert sorted(titles) == [
+            "CVE-2026-115560 in php: severity unknown",
+            "\N{LARGE RED CIRCLE} CVE-2026-109618 in PHP Group PHP: severity critical",
+            "\N{LARGE RED CIRCLE} CVE-2026-109619 in PHP Group PHP: severity critical",
+        ]
+        # The run 2 body of 109618 lists both sources' scores.
+        body = _descriptions(second.feeds["team-php"].xml)["CVE-2026-109618"]
+        assert "9.2 (CVSS unknown, cert_eu)" in body
+        assert "9.2 (CVSS 4.0, euvd)" in body
+
+        # Run 3: the same CERT-EU revision again. Its `pubDate` is not newer than
+        # the cursor, so no advisory is requested and nothing is decided.
+        respx_mock.clear()
+        fake_clock.set(EUVD_NOW)
+        assert cert_eu.result is not None
+        unchanged, requests = await _cert_eu(
+            respx_mock, fake_clock, cert_eu.result.next_cursor
+        )
+        assert requests == 0
+        assert (
+            cycle(state, provider, SNAPSHOT, [unchanged], fake_clock).run.decisions
+            == ()
+        )
+
+        # Run 4: the same records fed again (an unchanged content hash).
+        again = cycle(state, provider, SNAPSHOT, [cert_eu], fake_clock).run
+        assert again.decisions == ()
+    assert _php2shell_vulnerabilities(state) == sorted(CVES)
+    assert not [e for e in logs if e["event"] == "publish.skipped"]
+    state.dispose()
+
+
+@pytest.mark.anyio
+async def test_php2shell_without_a_stated_score_updates_when_euvd_scores_it(
+    respx_mock: respx.MockRouter, fake_clock: FakeClock, tmp_path: Path
+) -> None:
+    # The recorded 2026-018 without its "with a CVSS score of 9.2" phrases: the
+    # old unknown → critical path stays covered.
+    recorded = _recorded("cert_eu", "cert_eu_2026_018_multi_cve_revised.json")
+    payload = recorded.replace(b", with a CVSS score of 9.2", b"")
+    assert payload != recorded
+    state = State(f"sqlite:///{tmp_path / 'state.db'}")
+    state.migrate()
+    provider = _Provider()
+    with capture_logs() as logs:
+        # Run 1: CERT-EU alone. One `new` item per CVE, severity unknown.
+        fake_clock.set(CERT_EU_NOW)
+        cert_eu, requests = await _cert_eu(
+            respx_mock, fake_clock, CERT_EU_CURSOR, payload=payload
+        )
         assert requests == 1
         first = cycle(state, provider, SNAPSHOT, [cert_eu], fake_clock).run
         assert [d.kind for d in first.decisions] == ["new"] * 3
@@ -170,7 +254,7 @@ async def test_php2shell_goes_from_cert_eu_to_euvd(
         fake_clock.set(EUVD_NOW)
         assert cert_eu.result is not None
         unchanged, requests = await _cert_eu(
-            respx_mock, fake_clock, cert_eu.result.next_cursor
+            respx_mock, fake_clock, cert_eu.result.next_cursor, payload=payload
         )
         assert requests == 0
         assert (
@@ -189,3 +273,15 @@ async def test_php2shell_goes_from_cert_eu_to_euvd(
 def _titles(xml: bytes) -> list[str]:
     root = ET.fromstring(xml)  # noqa: S314 - our own output
     return [t for item in root.findall("channel/item") if (t := item.findtext("title"))]
+
+
+def _descriptions(xml: bytes) -> dict[str, str]:
+    """Item descriptions keyed by the CVE in the title."""
+    root = ET.fromstring(xml)  # noqa: S314 - our own output
+    found: dict[str, str] = {}
+    for item in root.findall("channel/item"):
+        title = item.findtext("title") or ""
+        for cve in CVES:
+            if cve in title:
+                found[cve] = item.findtext("description") or ""
+    return found

@@ -61,6 +61,7 @@ endpoints:
     min_cvss: 7.0
     kev_only: false
     require_score: false
+    cert_eu_early_warning: false
     group_by_product: false
     token: "<43-character token>"
     products:
@@ -86,11 +87,12 @@ endpoints:
 | `endpoints[].min_cvss` | no | number from 0 to 10; omitted means no threshold |
 | `endpoints[].kev_only` | no | default `false`; keep only known-exploited vulnerabilities |
 | `endpoints[].require_score` | no | default `false`; drop vulnerabilities that no source has scored yet, except known-exploited ones |
+| `endpoints[].cert_eu_early_warning` | no | default `false`; with `require_score`, keep vulnerabilities that carry a CERT-EU advisory even when no source has scored them |
 | `endpoints[].group_by_product` | no | default `false`; publish 3 or more items of one run that share a matched product and kind as one item (near-equal chunks of at most 5 per item, each of at least 3) |
 | `endpoints[].token` | yes | feed secret, `^[A-Za-z0-9_-]{32,128}$`, unique |
 | `endpoints[].products` | no | list of shorthand strings or entries (default empty: matches nothing) |
 
-**Score rules.** `min_cvss` compares the highest score any source gives. A vulnerability that no source has scored yet is never dropped by the threshold: it is published with "severity unknown" (recall over volume). Set `require_score: true` to hold such vulnerabilities back until a source scores them, with or without `min_cvss`. A known-exploited vulnerability (CISA KEV or EU KEV) is never held back for lack of a score. A held-back vulnerability is published as new when a source scores it within the 14-day window (or the 7-day backfill for an endpoint without history), if the score reaches `min_cvss`. Trade-off: CERT-EU advisories carry no score, so an endpoint with `require_score` loses CERT-EU's early warning and waits for EUVD's score. Switching the rule off later does not bring back what it held back: such a vulnerability is published only when one of its records changes. Each `cycle.summary` log counts what the rule held back, per endpoint (`held_back`, see `docs/operations.md`).
+**Score rules.** `min_cvss` compares the highest score any source gives. A vulnerability that no source has scored yet is never dropped by the threshold: it is published with "severity unknown" (recall over volume). Set `require_score: true` to hold such vulnerabilities back until a source scores them, with or without `min_cvss`. A known-exploited vulnerability (CISA KEV or EU KEV) is never held back for lack of a score. A held-back vulnerability is published as new when a source scores it within the 14-day window (or the 7-day backfill for an endpoint without history), if the score reaches `min_cvss`. CERT-EU advisories often state a score in their text, which counts like any other source's score. For the ones that do not, `cert_eu_early_warning: true` keeps CERT-EU's early warning on an endpoint with `require_score`: a vulnerability that carries a CERT-EU advisory is not held back. Product matching and `min_cvss` still apply, so it is published with "severity unknown", and again as `[UPDATE]` when a source scores it into a band. Trade-off: up to two items per such vulnerability instead of one. Switching the rule off later does not bring back what it held back: such a vulnerability is published only when one of its records changes. Each `cycle.summary` log counts what the rule held back, per endpoint (`held_back`, see `docs/operations.md`).
 
 **Grouping.** With `group_by_product: true`, one pipeline run that publishes at least 3 items sharing a matched product and the same kind — all `new`, or all severity-raised (`band-*`) — posts them as one feed item instead of several, so a burst of ten CVEs of one product does not fill the channel with ten messages. The key is the first matched entry name (unique per endpoint since names are unique); the kind family is `new` or `band` (`new` and `band-*` decisions of the same product never mix). Known-exploited vulnerabilities are never grouped, and they are removed before the threshold is counted (3 candidates, one known-exploited, means no group). Inside an item, members are ordered by severity band descending, then by ID in natural order (`CVE-2026-9999` before `CVE-2026-10000`), and a burst of more than 5 splits into near-equal chunks of at most 5 (`part 1 of 2`, …; 6 → 3 + 3, 11 → 4 + 4 + 3, so every chunk keeps at least 3 members — never a trailing 5 + 1). A member that later becomes known-exploited or whose band rises again is published on its own, as today. Switching the rule on or off never changes items already published: groups stay groups, single items stay single items, nothing is posted again. A new endpoint's 7-day backfill is grouped too.
 
@@ -110,7 +112,7 @@ python -c "import secrets; print(secrets.token_urlsafe(32))"
 
 The `REPLACE-ME-...` tokens of `endpoints.example.yaml` are valid tokens: nothing rejects them, and a copied example serves its feeds at URLs anyone can guess from this repository. Replace every one of them before you expose the daemon. Tokens are stored in plain text, so keep `endpoints.yaml` readable by the daemon's user only (`chmod 600 endpoints.yaml`).
 
-**YAML pitfalls.** PyYAML follows YAML 1.1: `8.10` is the number 8.1 (quote versions), `yes`/`no`/`on`/`off` are booleans, `2026-10-26` is a date, and an all-digit `id` is an integer (quote it). The contract is strict: `min_cvss: "7.0"`, `kev_only: "yes"`, and `require_score: "yes"` are rejected, and so is `group_by_product: "yes"`; a version must be quoted, and unknown or duplicate keys are errors. Anchors, aliases and merge keys (`<<: *defaults`) work.
+**YAML pitfalls.** PyYAML follows YAML 1.1: `8.10` is the number 8.1 (quote versions), `yes`/`no`/`on`/`off` are booleans, `2026-10-26` is a date, and an all-digit `id` is an integer (quote it). The contract is strict: `min_cvss: \"7.0\"`, `kev_only: \"yes\"`, and `require_score: \"yes\"`, and `cert_eu_early_warning: \"yes\"` are rejected, and so is `group_by_product: \"yes\"`; a version must be quoted, and unknown or duplicate keys are errors. Anchors, aliases and merge keys (`<<: *defaults`) work.
 
 ### Validate
 

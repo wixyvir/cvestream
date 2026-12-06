@@ -18,7 +18,12 @@ Assumptions, all checked against the live site on 2026-11-03 and documented in
   list is commentary and dropped; versions stay unknown (`version_text=None`);
 - a final 4xx on one advisory JSON (withdrawn, not exported yet) skips that
   advisory; a 5xx, a 429 or a network error fails the whole fetch;
-- CERT-EU has no score field: `scores` is empty, never `0`.
+- CERT-EU has no score field, but the advisory text often states one per CVE
+  ("with a CVSS score of 9.2"): `_stated_scores()` reads it per CVE, and the
+  record carries it as a `cert_eu` score with an unknown CVSS version. The
+  score is taken only from a sentence (or bullet line) that names exactly one
+  CVE and states exactly one score in 0 to 10, and only when every such
+  sentence agrees; otherwise `scores` stays empty (unknown, never `0`).
 """
 
 import re
@@ -31,7 +36,7 @@ import structlog
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from cvestream.clock import Clock
-from cvestream.domain.model import AffectedProduct, Sourced, SourceRecord
+from cvestream.domain.model import AffectedProduct, CvssScore, Sourced, SourceRecord
 from cvestream.errors import CvestreamError
 from cvestream.http import HttpClient
 from cvestream.sources.base import (
@@ -74,6 +79,16 @@ _REFERENCE_LINK = re.compile(r"<(?P<url>https?://[^>\s]+)>")
 _BR = re.compile(r"<br\s*/?>", re.IGNORECASE)
 _NEW_MARKER = re.compile(r"\[New\]", re.IGNORECASE)
 _REFERENCE_MARKER = re.compile(r"\s*\[\d+(?:\s*,\s*\d+)*\]")
+# "with a CVSS score of 9.2"; also "CVSS v3.1 score", "CVSSv4 score", "CVSS base
+# score". The whole number is captured, then range-checked ("100" never reads
+# as 10.0).
+_SCORE_PHRASE = re.compile(
+    r"\bwith\s+a\s+CVSS(?:\s*v?\d+(?:\.\d+)?)?\s+(?:base\s+)?score\s+of\s+"
+    r"(?P<score>\d+(?:\.\d+)?)(?!\.?\d)",
+    re.IGNORECASE,
+)
+# A sentence ends with . ! or ? followed by whitespace. "9.2," and "v1.2" never split.
+_SENTENCE_END = re.compile(r"(?<=[.!?])\s+")
 _AFFECTED_HEADINGS = frozenset({"affected products", "products affected"})
 _REFERENCES_HEADINGS = frozenset({"references"})
 
@@ -193,6 +208,31 @@ def _item_serial(element: ET.Element) -> str | None:
 def _cve_ids(text: str) -> tuple[str, ...]:
     """Upper-cased CVE IDs, de-duplicated, in order of first appearance."""
     return tuple(dict.fromkeys(m.group().upper() for m in _CVE.finditer(text)))
+
+
+def _stated_scores(markdown: str) -> dict[str, float]:
+    """CVSS scores CERT-EU states per CVE ("with a CVSS score of N"), FR-29.
+
+    Only a sentence (or bullet line) naming exactly one CVE and stating exactly
+    one score counts; two different values for one CVE cancel each other out.
+    """
+    found: dict[str, set[float]] = {}
+    fenced = False
+    for line in markdown.splitlines():
+        if _FENCE.match(line):
+            fenced = not fenced
+            continue
+        if fenced:
+            continue
+        for sentence in _SENTENCE_END.split(line.replace("**", "")):
+            phrases = _SCORE_PHRASE.findall(sentence)
+            cves = _cve_ids(sentence)
+            if len(phrases) != 1 or len(cves) != 1:
+                continue
+            value = round(float(phrases[0]), 1)
+            if 0.0 <= value <= 10.0:
+                found.setdefault(cves[0], set()).add(value)
+    return {cve: values.pop() for cve, values in found.items() if len(values) == 1}
 
 
 def _original_date(markdown: str) -> datetime | None:
@@ -367,6 +407,7 @@ def _records(
     published_at = _original_date(markdown)
     updated_at = _parse_publish_date(advisory.publish_date) or pub_date
     cves = _cve_ids(markdown)
+    stated = _stated_scores(markdown)
     records: list[SourceRecord] = []
     for cve in cves or (None,):
         # An entry that names CVEs goes only to those; the others go to all.
@@ -374,6 +415,13 @@ def _records(
             Sourced(AffectedProduct(product=text), NAME, observed_at)
             for text, named in entries
             if not named or cve in named
+        )
+        # A score the advisory text states for this CVE only (FR-29); unknown
+        # stays `()`, never `0` or `Sourced(None)`.
+        scores: tuple[Sourced[CvssScore | None], ...] = (
+            (Sourced(CvssScore(stated[cve]), NAME, observed_at),)
+            if cve is not None and cve in stated
+            else ()
         )
         records.append(
             SourceRecord(
@@ -383,6 +431,7 @@ def _records(
                 aliases=(alias,) if cve is None else (cve, alias),
                 title=sourced_title,
                 description=sourced_description,
+                scores=scores,
                 affected=affected,
                 references=references,
                 url=ADVISORY_URL.format(serial=serial),

@@ -7,6 +7,14 @@ and cvestream adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- `cert_eu_early_warning` endpoint rule (FR-29): with `require_score: true`, vulnerabilities that carry a CERT-EU advisory are no longer held back for lack of a score, so CERT-EU's early warning still arrives early; product matching and `min_cvss` still apply. Additive change to the v1 configuration contract.
+
+### Changed
+
+- CERT-EU advisories that state a CVSS score for a CVE ("with a CVSS score of N") now give that CVE a `cert_eu` score (CVSS version unknown), on every endpoint and without the new rule. Such items are no longer "severity unknown", and a later EUVD score in the same band no longer publishes an `[UPDATE]`. Nothing is posted again at deployment. A later revision of an advisory already published as severity unknown now brings its stated score and publishes one severity-raised `[UPDATE]` (existing rule).
+
 ## [0.2.0] - 2026-11-23
 
 Second pre-release. The API and configuration format may still change before 1.0.

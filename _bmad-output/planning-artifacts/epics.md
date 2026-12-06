@@ -489,7 +489,7 @@ So that I never edit Valkey keys by hand and can rotate a leaked feed URL in one
 **When** the operator runs `cvestream endpoint create|list|show|edit|delete`, `cvestream product add|remove|list` or `cvestream token rotate <endpoint>`
 **Then** the change is written through that provider (YAML file rewritten preserving validity, Valkey through the write protocol), validated before writing, and applied by the daemon at its next run (FR-22, FR-23)
 **And** `endpoint create` and `token rotate` generate the token with `secrets.token_urlsafe(32)` through an injectable function, and `endpoint show` prints the feed URL; after rotation the old URL returns `404` (FR-20)
-**And** options are kebab-case (`--min-cvss`, `--kev-only`, `--require-score`), `list` commands support `--json`, user errors exit 2 with one line, unexpected errors exit 1 with a trace only under `--debug`
+**And** options are kebab-case (`--min-cvss`, `--kev-only`, `--require-score`, `--cert-eu-early-warning`), `list` commands support `--json`, user errors exit 2 with one line, unexpected errors exit 1 with a trace only under `--debug`
 **And** `cvestream config export|import` moves the whole configuration between YAML and the active provider
 **And** hand-editing `endpoints.yaml` keeps working
 **And** `docs/operations.md` covers token rotation and configuration backup

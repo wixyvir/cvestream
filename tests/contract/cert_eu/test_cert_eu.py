@@ -13,11 +13,14 @@ from packaging.version import Version
 from structlog.testing import capture_logs
 
 from cvestream.clock import SystemClock
+from cvestream.domain import matcher
 from cvestream.domain.endpoint import Endpoint, ProductEntry
 from cvestream.domain.matcher import match
+from cvestream.domain.model import CvssScore, Sourced
 from cvestream.http import HttpClient
 from cvestream.pipeline.correlate import build_vulnerability, merge_keys
 from cvestream.pipeline.normalize import normalize
+from cvestream.sources import cert_eu
 from cvestream.sources.base import (
     FetchResult,
     SourceAdapter,
@@ -115,6 +118,11 @@ def test_adapter_satisfies_the_protocol(fake_clock: FakeClock) -> None:
     assert adapter.name == "cert_eu"
 
 
+def test_the_source_name_matches_the_early_warning_source() -> None:
+    # `domain` cannot import `sources`, so the constant is checked here (story 6.1).
+    assert cert_eu.NAME == matcher.EARLY_WARNING_SOURCE
+
+
 # --- 1, 2: one record per CVE, field mapping --------------------------------------
 
 
@@ -135,9 +143,18 @@ async def test_a_multi_cve_advisory_gives_one_record_per_cve(
         assert record.observed_at == NOW
         assert record.published_at == datetime(2026, 10, 20, tzinfo=UTC)
         assert record.updated_at == datetime(2026, 10, 23, 14, 36, 26, tzinfo=UTC)
-        assert record.scores == ()
         assert record.kev == ()
         assert record.epss is None
+    # The stated score of the revised 2026-018 (FR-29, story 6.1); the third
+    # CVE's sentence states no score.
+    scores = {r.record_id: r.scores for r in result.records}
+    assert scores["2026-018:CVE-2026-109618"] == (
+        Sourced(CvssScore(9.2), "cert_eu", NOW),
+    )
+    assert scores["2026-018:CVE-2026-109619"] == (
+        Sourced(CvssScore(9.2), "cert_eu", NOW),
+    )
+    assert scores["2026-018:CVE-2026-115560"] == ()
 
 
 @pytest.mark.anyio
@@ -415,6 +432,204 @@ async def test_cve_ids_are_case_insensitive_unique_and_whole(
         "2026-019:CVE-2026-1234567",
         "2026-019:CVE-2026-5678",
     ]
+
+
+# --- stated CVSS score (FR-29, story 6.1) -----------------------------------------
+
+
+def _stated_score(score: float) -> tuple[Sourced[CvssScore], ...]:
+    return (Sourced(CvssScore(score), "cert_eu", NOW),)
+
+
+@pytest.mark.anyio
+async def test_stated_score_of_a_single_cve_advisory(
+    respx_mock: respx.MockRouter, make_adapter: MakeAdapter
+) -> None:
+    _serve(
+        respx_mock,
+        {"2026-019": _advisory("2026_019_single_cve")},
+        rss=_rss(["2026-019"]),
+    )
+    record = (await _fetch(make_adapter, None)).records[0]
+    assert record.record_id == "2026-019:CVE-2026-110264"
+    assert record.scores == _stated_score(10.0)
+    score = record.scores[0]
+    assert score.value is not None
+    assert score.value.version is None
+    assert score.value.vector is None
+
+
+@pytest.mark.anyio
+async def test_stated_score_of_a_multi_cve_advisory(
+    respx_mock: respx.MockRouter, make_adapter: MakeAdapter
+) -> None:
+    _serve(respx_mock, {"2026-018": _advisory("2026_018_multi_cve_revised")})
+    result = await _fetch(make_adapter, BEFORE_018)
+    scores = {r.record_id: r.scores for r in result.records}
+    assert scores["2026-018:CVE-2026-109618"] == _stated_score(9.2)
+    assert scores["2026-018:CVE-2026-109619"] == _stated_score(9.2)
+    # The sentence about CVE-2026-115560 states no score; neither do its bullets.
+    assert scores["2026-018:CVE-2026-115560"] == ()
+
+
+@pytest.mark.anyio
+async def test_stated_scores_of_bullet_lines_per_cve(
+    respx_mock: respx.MockRouter, make_adapter: MakeAdapter
+) -> None:
+    _serve(
+        respx_mock,
+        {"2025-008": _advisory("2025_008_cve_blocks")},
+        rss=_rss(["2026-017"], {"2026-017": "2025-008"}),
+    )
+    result = await _fetch(make_adapter, None)
+    scores = {r.record_id: r.scores for r in result.records}
+    assert scores["2025-008:CVE-2023-48790"] == _stated_score(7.1)
+    assert scores["2025-008:CVE-2024-45324"] == _stated_score(7.0)
+    assert scores["2025-008:CVE-2023-40723"] == _stated_score(7.7)
+
+
+@pytest.mark.anyio
+async def test_an_advisory_without_cve_carries_no_stated_score(
+    respx_mock: respx.MockRouter, make_adapter: MakeAdapter
+) -> None:
+    _serve(
+        respx_mock,
+        {"2025-029": _advisory("2025_029_no_cve")},
+        rss=_rss(["2026-017"], {"2026-017": "2025-029"}),
+    )
+    record = (await _fetch(make_adapter, None)).records[0]
+    assert record.record_id == "CERT-EU-SA2025-029"
+    assert record.scores == ()
+
+
+async def _stated_by_cve(
+    respx_mock: respx.MockRouter, make_adapter: MakeAdapter, *lines: str
+) -> dict[str, tuple[Any, ...]]:
+    """Serve a derived single-advisory payload whose summary is `lines`."""
+    payload = _advisory("2026_019_single_cve")
+    payload["content_markdown"] = "# Summary\n\n" + "\n".join(lines) + "\n"
+    _serve(respx_mock, {"2026-019": payload}, rss=_rss(["2026-019"]))
+    result = await _fetch(make_adapter, None)
+    return {r.record_id.removeprefix("2026-019:"): r.scores for r in result.records}
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("lines", "expected"),
+    [
+        (
+            (
+                "The vulnerabilities **CVE-2026-110264** and **CVE-2026-1234**, with a "
+                "CVSS score of 9.8, are flaws.",
+            ),
+            {"CVE-2026-110264": (), "CVE-2026-1234": ()},
+        ),
+        (
+            (
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 10, is "
+                "also quoted with a CVSS score of 9.8, in one line.",
+            ),
+            {"CVE-2026-110264": ()},
+        ),
+        (
+            (
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 10, is a "
+                "flaw.",
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 9.8, is "
+                "worse.",
+            ),
+            {"CVE-2026-110264": ()},
+        ),
+        (
+            (
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 10, is a "
+                "flaw.",
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 10, "
+                "really.",
+            ),
+            {"CVE-2026-110264": _stated_score(10.0)},
+        ),
+        (
+            (
+                "The vulnerabilities **CVE-2026-110264** and **CVE-2026-1234**, with a "
+                "CVSS score of 9.8, are flaws.",
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 10, is a "
+                "flaw.",
+            ),
+            {"CVE-2026-110264": _stated_score(10.0), "CVE-2026-1234": ()},
+        ),
+        (
+            (
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 12, is a "
+                "flaw.",
+            ),
+            {"CVE-2026-110264": ()},
+        ),
+        (
+            (
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 100, is a "
+                "flaw.",
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of 100.",
+            ),
+            {"CVE-2026-110264": ()},
+        ),
+        (
+            (
+                "```",
+                "The vulnerability **CVE-2026-110264**, with a CVSS score of "
+                "9.8, is a flaw.",
+                "```",
+            ),
+            {"CVE-2026-110264": ()},
+        ),
+        (
+            (
+                "The vulnerability **CVE-2026-110264**, with a CVSS v3.1 score of 9.8, "
+                "is a flaw.",
+            ),
+            {"CVE-2026-110264": _stated_score(9.8)},
+        ),
+        (
+            (
+                "The vulnerability **CVE-2026-110264**, with a cvss base score of 9.8, "
+                "is a flaw.",
+            ),
+            {"CVE-2026-110264": _stated_score(9.8)},
+        ),
+        (
+            ("The vulnerability **CVE-2026-110264**, with a CVSS score of 10.",),
+            {"CVE-2026-110264": _stated_score(10.0)},
+        ),
+        (
+            (
+                "The vulnerability **CVE-2026-110264** is a flaw. It has a CVSS score "
+                "of 9.8.",
+            ),
+            {"CVE-2026-110264": ()},
+        ),
+    ],
+    ids=[
+        "two-cves-one-sentence",
+        "two-scores-one-sentence",
+        "conflict-across-sentences",
+        "repeated-agreement",
+        "clean-wins-over-ambiguous",
+        "out-of-range-12",
+        "out-of-range-100",
+        "fenced",
+        "variant-v3-1",
+        "variant-base",
+        "trailing-period",
+        "score-without-cve",
+    ],
+)
+async def test_the_attribution_rule_gives_no_score_on_doubt(
+    respx_mock: respx.MockRouter,
+    make_adapter: MakeAdapter,
+    lines: tuple[str, ...],
+    expected: dict[str, tuple[Any, ...]],
+) -> None:
+    assert await _stated_by_cve(respx_mock, make_adapter, *lines) == expected
 
 
 # --- 5: cursor --------------------------------------------------------------------
@@ -884,7 +1099,13 @@ async def test_live_rss_matches_the_recorded_shape() -> None:
         assert re.fullmatch(
             r"\d{4}-\d{3,}:CVE-\d{4}-\d{4,}|CERT-EU-SA\d{4}-\d{3,}", record.record_id
         )
-        assert record.scores == ()
+        # A stated score is a `cert_eu` score with an unknown CVSS version (FR-29).
+        assert len(record.scores) <= 1
+        for score in record.scores:
+            assert score.source == "cert_eu"
+            assert score.value is not None
+            assert score.value.version is None
+            assert 0.0 <= score.value.score <= 10.0
 
 
 async def _live_records(serial: str) -> list[str]:
