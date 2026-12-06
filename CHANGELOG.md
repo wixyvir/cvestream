@@ -7,6 +7,18 @@ and cvestream adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+### Added
+
+- Impact code in feed items (FR-28): a short code from a closed list (`RCE`, `PRIVESC`, `AUTH-BYPASS`, `INFO-LEAK`, `TAMPERING`, `DOS`) computed from CISA KEV data only — the entry's CWE IDs, then the KEV vulnerability name, most severe code wins — shown in the facts line after the band. It is decided once when the item is published and stored on the publication; the new nullable `publication.impact_code` / `impact_source` / `impact_evidence` columns are applied by Alembic migration `0005` at startup. Existing rows stay `NULL`, show no code and no provenance line. A vulnerability outside CISA KEV shows no code until the optional LLM of a later release.
+- Provenance line (FR-31): the last line of a single item, `Provenance: code KEV CWE-94 · text EUVD, truncated`, says where the impact code came from and which source's description is shown (and whether it was cut). Not on group items, nor on items published before this release.
+- `render.description_max_chars` static setting (default 350, at least 100; `CVESTREAM_RENDER__DESCRIPTION_MAX_CHARS`): a longer description is cut at a sentence boundary in the first paragraph of an item and shown in full under `Full description:`.
+- `classification` and `description` counters in the `cycle.summary` log: impact-code sources over every decision of the cycle (`llm` stays `0` until the LLM exists) and description modes over the items published as single items, zeros included.
+
+### Changed
+
+- Long descriptions are cut at a sentence boundary in the first paragraph of an item (the "full description, never cut" of 0.2.0 no longer holds); the full text follows under `Full description:`. No GUID changes, nothing is posted again; every feed's ETag changes once after deployment.
+- The first CISA KEV fetch after the upgrade re-stores the catalogue entries that carry CWEs once (a one-off `changed`/`touched` spike in the logs), without re-posting anything.
+
 ## [0.2.0] - 2026-11-23
 
 Second pre-release. The API and configuration format may still change before 1.0.

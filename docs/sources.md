@@ -177,7 +177,11 @@ Public record page: `https://euvd.enisa.europa.eu/vulnerability/{EUVD-ID}`.
   name or path, which does not count. Entries with `match_description: false` or
   `exact: true` ignore it, so such a KEV-only vulnerability waits for EUVD product
   data.
-- **Not mapped.** `dueDate`, `requiredAction`, `notes`, `cwes` and `forensicTriage`
+- **CWEs.** `cwes` is kept as the record's CWE IDs (`CWE-<n>` only, upper-cased,
+  de-duplicated, in source order); anything else (`NVD-CWE-noinfo`) is dropped,
+  and a missing, empty or malformed list is unknown. It feeds the impact code
+  (see [operations](operations.md#feeds)).
+- **Not mapped.** `dueDate`, `requiredAction`, `notes` and `forensicTriage`
   are not required and `KevEntry` has no fields for them.
 - **Dates.** `dateAdded` is a calendar date, stored as midnight UTC (display only).
 - **Cursor.** `catalogVersion` when it is a non-empty string, otherwise none. It is
