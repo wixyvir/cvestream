@@ -141,7 +141,7 @@ development_status:
 
   epic-6: in-progress
   6-1-cert-eu-early-warning: backlog
-  6-2-readable-items-without-an-llm: ready-for-dev
+  6-2-readable-items-without-an-llm: review
   6-3-llm-foundation-ai-summary-and-classification: backlog
   6-4-llm-context-filter: backlog
   epic-6-retrospective: optional
