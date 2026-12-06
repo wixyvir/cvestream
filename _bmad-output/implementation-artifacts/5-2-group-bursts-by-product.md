@@ -4,7 +4,7 @@ baseline_commit: cf57527
 
 # Story 5.2: Group bursts by product
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 <!-- Created from the sprint change proposal 2026-11-21 (epic 5, readable bursts), canvas entry 2. -->

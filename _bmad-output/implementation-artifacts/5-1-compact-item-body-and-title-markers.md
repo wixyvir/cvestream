@@ -4,7 +4,7 @@ baseline_commit: 3c08cdd37d8c7b53daab739dafae4349a6f9da51
 
 # Story 5.1: Compact item body and title markers
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 <!-- Created from the sprint change proposal 2026-11-21 (epic 5, readable bursts). -->

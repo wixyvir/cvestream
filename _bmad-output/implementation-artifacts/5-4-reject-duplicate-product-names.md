@@ -4,7 +4,7 @@ baseline_commit: 3c08cdd
 
 # Story 5.4: Reject duplicate product names within an endpoint
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 <!-- Created from GitHub issue wixyvir/cvestream#48 (decision D2 in the review of wixyvir/cvestream#46). -->
