@@ -4,7 +4,7 @@ baseline_commit: d84cd7a0f34bb066ecffdd0881ed8eb8201318d1
 
 # Story 6.2: Readable items without an LLM
 
-Status: ready-for-dev
+Status: review
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 <!-- Created from the sprint change proposal 2026-12-06 (epic 6, enrichment for non-security readers). Created non-interactively: every product decision taken by default is listed under "Open questions". -->
@@ -78,55 +78,55 @@ Built from the party-mode session of 2026-12-06, see `_bmad-output/planning-arti
 
 ## Tasks / Subtasks
 
-- [ ] **Task 1: Branch (AC: all)**
-  - [ ] 1.1 Work on `story-6-2-readable-items-without-an-llm`, which already holds this story file on top of `d84cd7a docs(epic-6): add epic 6 by course correction` (the base shared with 6.1). Do not amend or rebase `d84cd7a`. If the 6.1 PR merges first, rebase on up-to-date `main` before pushing the implementation and merge the shared docs by hand (see "Parallel work").
+- [x] **Task 1: Branch (AC: all)**
+  - [x] 1.1 Work on `story-6-2-readable-items-without-an-llm`, which already holds this story file on top of `d84cd7a docs(epic-6): add epic 6 by course correction` (the base shared with 6.1). Do not amend or rebase `d84cd7a`. If the 6.1 PR merges first, rebase on up-to-date `main` before pushing the implementation and merge the shared docs by hand (see "Parallel work").
 
-- [ ] **Task 2: KEV CWEs on records (AC: 1, 2)**
-  - [ ] 2.1 `src/cvestream/domain/model.py`: `SourceRecord.cwes: Sourced[tuple[str, ...]] | None = None`; `Vulnerability.cwes: tuple[Sourced[tuple[str, ...]], ...] = ()`.
-  - [ ] 2.2 `src/cvestream/pipeline/correlate.py` `build_vulnerability()`: `cwes=tuple(n.record.cwes for n in ordered if n.record.cwes is not None)`.
-  - [ ] 2.3 `src/cvestream/sources/cisa_kev.py`: `_Entry.cwes: object = None` (permissive, so a malformed value never fails validation) and a `_cwes(value: object) -> tuple[str, ...] | None` helper used in `_record()`.
-  - [ ] 2.4 `src/cvestream/state/codec.py`: write `cwes` only when set, read it with `data.get("cwes")` (see "Codec").
-  - [ ] 2.5 Tests: `tests/contract/cisa_kev/test_cisa_kev.py`, `tests/unit/state/test_codec.py`, `tests/unit/pipeline/test_correlate.py` (see "Testing requirements").
-  - [ ] 2.6 Commit: `feat(story-6.2): keep CISA KEV CWE IDs on records`.
+- [x] **Task 2: KEV CWEs on records (AC: 1, 2)**
+  - [x] 2.1 `src/cvestream/domain/model.py`: `SourceRecord.cwes: Sourced[tuple[str, ...]] | None = None`; `Vulnerability.cwes: tuple[Sourced[tuple[str, ...]], ...] = ()`.
+  - [x] 2.2 `src/cvestream/pipeline/correlate.py` `build_vulnerability()`: `cwes=tuple(n.record.cwes for n in ordered if n.record.cwes is not None)`.
+  - [x] 2.3 `src/cvestream/sources/cisa_kev.py`: `_Entry.cwes: object = None` (permissive, so a malformed value never fails validation) and a `_cwes(value: object) -> tuple[str, ...] | None` helper used in `_record()`.
+  - [x] 2.4 `src/cvestream/state/codec.py`: write `cwes` only when set, read it with `data.get("cwes")` (see "Codec").
+  - [x] 2.5 Tests: `tests/contract/cisa_kev/test_cisa_kev.py`, `tests/unit/state/test_codec.py`, `tests/unit/pipeline/test_correlate.py` (see "Testing requirements").
+  - [x] 2.6 Commit: `feat(story-6.2): keep CISA KEV CWE IDs on records`.
 
-- [ ] **Task 3: Classification (AC: 3)**
-  - [ ] 3.1 New `src/cvestream/domain/classification.py` (see "Domain design").
-  - [ ] 3.2 New `tests/unit/domain/test_classification.py` (pure, no fixture loading through adapters needed; build `Vulnerability` objects).
-  - [ ] 3.3 Commit: `feat(story-6.2): classify the impact code from KEV data`.
+- [x] **Task 3: Classification (AC: 3)**
+  - [x] 3.1 New `src/cvestream/domain/classification.py` (see "Domain design").
+  - [x] 3.2 New `tests/unit/domain/test_classification.py` (pure, no fixture loading through adapters needed; build `Vulnerability` objects).
+  - [x] 3.3 Commit: `feat(story-6.2): classify the impact code from KEV data`.
 
-- [ ] **Task 4: Store the classification on publications (AC: 4, 11)**
-  - [ ] 4.1 `domain/publication.py`: `PublicationDecision.impact: Classification = NO_CODE`; `decide()` sets `impact=classify(vulnerability)`.
-  - [ ] 4.2 `state/schema.py`: the three columns; `state/migrations/versions/0005_add_publication_impact.py` (copy the shape of `0004_add_publication_group_guid.py`).
-  - [ ] 4.3 `state/repository.py`: `add_publication()` writes them; `StoredPublication.impact: Classification | None` read by `publications_since()` (`None` when `impact_source` is `NULL`; an unknown stored value raises `StateError`).
-  - [ ] 4.4 Tests: `tests/unit/domain/test_publication.py`, `tests/unit/state/test_db.py` (every `"0004"` head assertion becomes `"0005"`, plus the migration test), `tests/unit/cli/test_db.py` (line 44 `endswith("at revision 0004")` and line 94 `("0004",)` become `0005`), `tests/unit/state/test_schema.py` if it lists columns, `tests/unit/state/test_repository.py`, `tests/unit/pipeline/test_run.py` (AC 11).
-  - [ ] 4.5 Commit: `feat(story-6.2): store the impact code on publications`.
+- [x] **Task 4: Store the classification on publications (AC: 4, 11)**
+  - [x] 4.1 `domain/publication.py`: `PublicationDecision.impact: Classification = NO_CODE`; `decide()` sets `impact=classify(vulnerability)`.
+  - [x] 4.2 `state/schema.py`: the three columns; `state/migrations/versions/0005_add_publication_impact.py` (copy the shape of `0004_add_publication_group_guid.py`).
+  - [x] 4.3 `state/repository.py`: `add_publication()` writes them; `StoredPublication.impact: Classification | None` read by `publications_since()` (`None` when `impact_source` is `NULL`; an unknown stored value raises `StateError`).
+  - [x] 4.4 Tests: `tests/unit/domain/test_publication.py`, `tests/unit/state/test_db.py` (every `"0004"` head assertion becomes `"0005"`, plus the migration test), `tests/unit/cli/test_db.py` (line 44 `endswith("at revision 0004")` and line 94 `("0004",)` become `0005`), `tests/unit/state/test_schema.py` if it lists columns, `tests/unit/state/test_repository.py`, `tests/unit/pipeline/test_run.py` (AC 11).
+  - [x] 4.5 Commit: `feat(story-6.2): store the impact code on publications`.
 
-- [ ] **Task 5: Setting, truncation, code and provenance in the feed (AC: 5 to 9)**
-  - [ ] 5.1 `src/cvestream/settings.py`: `DEFAULT_DESCRIPTION_MAX_CHARS = 350`, `MIN_DESCRIPTION_MAX_CHARS = 100`, `RenderSettings`, `Settings.render`.
-  - [ ] 5.2 `src/cvestream/pipeline/render.py`: `FeedEntry.impact`, facts line, `cut_description()`, `Full description:` block, provenance block, `render_feed(..., *, description_max_chars=DEFAULT_DESCRIPTION_MAX_CHARS)`; update the module and `_description()` docstrings ("never cut here" is no longer true).
-  - [ ] 5.3 `src/cvestream/pipeline/run.py`: `run()` and `cycle()` take `*, description_max_chars: int = DEFAULT_DESCRIPTION_MAX_CHARS`, pass it to `render_feed()`, and put `p.impact` into each `FeedEntry`.
-  - [ ] 5.4 `src/cvestream/app/runtime.py`: `PipelineWorker(..., run_cycle=functools.partial(cycle, description_max_chars=settings.render.description_max_chars))` and the same keyword in `poll_once()`'s `cycle(...)` call. `app/feed_cache.py` keeps `render_feed(endpoint, ())` (empty channel: the value does not matter).
-  - [ ] 5.5 Tests: `tests/unit/pipeline/test_render.py`, `tests/unit/test_settings.py`, `tests/unit/pipeline/test_run.py`, `tests/unit/app/test_runtime.py` (the setting reaches the cycle on both paths: `serve()` through the `PipelineWorker` built in `_start()`, and `poll_once()`).
-  - [ ] 5.6 Commit: `feat(story-6.2): show the impact code, cut long descriptions and add provenance`.
+- [x] **Task 5: Setting, truncation, code and provenance in the feed (AC: 5 to 9)**
+  - [x] 5.1 `src/cvestream/settings.py`: `DEFAULT_DESCRIPTION_MAX_CHARS = 350`, `MIN_DESCRIPTION_MAX_CHARS = 100`, `RenderSettings`, `Settings.render`.
+  - [x] 5.2 `src/cvestream/pipeline/render.py`: `FeedEntry.impact`, facts line, `cut_description()`, `Full description:` block, provenance block, `render_feed(..., *, description_max_chars=DEFAULT_DESCRIPTION_MAX_CHARS)`; update the module and `_description()` docstrings ("never cut here" is no longer true).
+  - [x] 5.3 `src/cvestream/pipeline/run.py`: `run()` and `cycle()` take `*, description_max_chars: int = DEFAULT_DESCRIPTION_MAX_CHARS`, pass it to `render_feed()`, and put `p.impact` into each `FeedEntry`.
+  - [x] 5.4 `src/cvestream/app/runtime.py`: `PipelineWorker(..., run_cycle=functools.partial(cycle, description_max_chars=settings.render.description_max_chars))` and the same keyword in `poll_once()`'s `cycle(...)` call. `app/feed_cache.py` keeps `render_feed(endpoint, ())` (empty channel: the value does not matter).
+  - [x] 5.5 Tests: `tests/unit/pipeline/test_render.py`, `tests/unit/test_settings.py`, `tests/unit/pipeline/test_run.py`, `tests/unit/app/test_runtime.py` (the setting reaches the cycle on both paths: `serve()` through the `PipelineWorker` built in `_start()`, and `poll_once()`).
+  - [x] 5.6 Commit: `feat(story-6.2): show the impact code, cut long descriptions and add provenance`.
 
-- [ ] **Task 6: Counters (AC: 10)**
-  - [ ] 6.1 `pipeline/run.py`: `RunResult.description: Mapping[str, int]` (computed while writing accepted decisions: `group_guid is None` and a description exists).
-  - [ ] 6.2 `pipeline/summary.py`: `CycleSummary.classification` (from `result.decisions`) and `CycleSummary.description`; `log_summary()` logs both as dicts with every key.
-  - [ ] 6.3 Tests: `tests/unit/pipeline/test_summary.py`, `tests/unit/pipeline/test_cycle.py`, `tests/unit/pipeline/test_run.py`.
-  - [ ] 6.4 Commit: `feat(story-6.2): count impact-code sources and description modes`.
+- [x] **Task 6: Counters (AC: 10)**
+  - [x] 6.1 `pipeline/run.py`: `RunResult.description: Mapping[str, int]` (computed while writing accepted decisions: `group_guid is None` and a description exists).
+  - [x] 6.2 `pipeline/summary.py`: `CycleSummary.classification` (from `result.decisions`) and `CycleSummary.description`; `log_summary()` logs both as dicts with every key.
+  - [x] 6.3 Tests: `tests/unit/pipeline/test_summary.py`, `tests/unit/pipeline/test_cycle.py`, `tests/unit/pipeline/test_run.py`.
+  - [x] 6.4 Commit: `feat(story-6.2): count impact-code sources and description modes`.
 
-- [ ] **Task 7: User documentation (AC: 12)**
-  - [ ] 7.1 `docs/operations.md`, `docs/configuration.md`, `settings.example.yaml`, `docs/sources.md`, `CHANGELOG.md` (exact edits in "Documentation edits"). Check `README.md` and `AGENTS.md` (`grep -n -i "description\|cwe\|impact" README.md AGENTS.md`): no change expected.
-  - [ ] 7.2 Commit: `docs(story-6.2): document the impact code, truncation and provenance`.
+- [x] **Task 7: User documentation (AC: 12)**
+  - [x] 7.1 `docs/operations.md`, `docs/configuration.md`, `settings.example.yaml`, `docs/sources.md`, `CHANGELOG.md` (exact edits in "Documentation edits"). Check `README.md` and `AGENTS.md` (`grep -n -i "description\|cwe\|impact" README.md AGENTS.md`): no change expected.
+  - [x] 7.2 Commit: `docs(story-6.2): document the impact code, truncation and provenance`.
 
-- [ ] **Task 8: Planning docs (AC: 12)**
-  - [ ] 8.1 `architecture.md` and `project-context.md`, and with the default of Open question 6 the PRD FR-31 and `epics.md` (exact edits in "Planning doc amendments").
-  - [ ] 8.2 Commit: `docs(story-6.2): record the codec and provenance rules in the planning docs`.
+- [x] **Task 8: Planning docs (AC: 12)**
+  - [x] 8.1 `architecture.md` and `project-context.md`, and with the default of Open question 6 the PRD FR-31 and `epics.md` (exact edits in "Planning doc amendments").
+  - [x] 8.2 Commit: `docs(story-6.2): record the codec and provenance rules in the planning docs`.
 
-- [ ] **Task 9: Gates and delivery (AC: 13)**
-  - [ ] 9.1 Run every gate command of `AGENTS.md`. The local `docker build` may fail on a ghcr.io x509 error behind the corporate proxy; CI is then the gate for it (note it in the Dev Agent Record).
-  - [ ] 9.2 Tick the tasks, fill the Dev Agent Record, set Status to `review`; `sprint-status.yaml`: `6-2-readable-items-without-an-llm: review`. Commit: `chore(story-6.2): mark story ready for review`.
-  - [ ] 9.3 Push over SSH (`git@github.com:wixyvir/cvestream.git`) and update the draft PR opened with this story: title `feat(story-6.2): readable items without an LLM`, mark it ready for review, list the open questions below with the decision taken. GitHub references in full form (`wixyvir/cvestream#NN`).
+- [x] **Task 9: Gates and delivery (AC: 13)**
+  - [x] 9.1 Run every gate command of `AGENTS.md`. The local `docker build` may fail on a ghcr.io x509 error behind the corporate proxy; CI is then the gate for it (note it in the Dev Agent Record).
+  - [x] 9.2 Tick the tasks, fill the Dev Agent Record, set Status to `review`; `sprint-status.yaml`: `6-2-readable-items-without-an-llm: review`. Commit: `chore(story-6.2): mark story ready for review`.
+  - [x] 9.3 Push over SSH (`git@github.com:wixyvir/cvestream.git`) and update the draft PR opened with this story: title `feat(story-6.2): readable items without an LLM`, mark it ready for review, list the open questions below with the decision taken. GitHub references in full form (`wixyvir/cvestream#NN`).
 
 ## Dev Notes
 
@@ -406,15 +406,43 @@ No external API or library change is needed. The CISA KEV JSON already carries `
 
 ### Agent Model Used
 
+- Mistral Vibe (vibe@mistral.ai), dev-story workflow, 2026-12-06.
+
 ### Debug Log References
+
+- Gates run locally on the branch: `uv sync --locked`, `ruff check`, `ruff format --check`, `ty check`, `lint-imports`, `pytest` (1464 passed, 6 deselected), `cvestream config schema --check`, `cvestream config validate endpoints.example.yaml` — all green.
+- `docker build --target runtime -t cvestream:local .` could not run in this environment: the base image pull from ghcr.io (`ghcr.io/astral-sh/uv:0.13.8-python3.14-trixie-slim`) is refused behind the corporate proxy ("failed to fetch oauth token: denied"). Docker itself is available; CI is the gate for the image build.
+- The goldens changed only where 6.2 intends: `tests/unit/pipeline/test_render.py` (`test_a_description_longer_than_the_budget_appears_in_full` now asserts the `Full description:` block; the Tomcat golden gained the cut, the `Full description:` block and the AUTH-BYPASS preview-window assertion; new code/truncation/provenance tests) and `tests/unit/pipeline/test_run.py` (new classification, AC 11, limit and counter tests). All other exact-body assertions are byte-identical because hand-built entries carry `impact=None`.
 
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created (create-story, 2026-12-06, run non-interactively; defaults recorded under "Open questions").
+- Implemented all 9 tasks: KEV `cwes` on records (optional codec key, `CODEC_VERSION` stays 1), pure `domain/classification.py`, impact stored on `publication` via Alembic `0005` (the wave's only revision), `render.description_max_chars` + truncation + facts-line code + provenance line, the `classification`/`description` counters, user docs and planning-doc amendments. All ACs 1-13 covered by tests; full suite green.
+- Open questions 1-11: the documented defaults were taken, including open question 6 (provenance text part at render time): PRD FR-31 and the epics.md Story 6.2 provenance AC were amended in this PR (`docs(story-6.2): record the codec and provenance rules in the planning docs`).
 
 ### File List
+
+- `src/cvestream/domain/model.py` — `SourceRecord.cwes`, `Vulnerability.cwes`.
+- `src/cvestream/domain/classification.py` — new: `ImpactCode`, `ImpactSource`, `Classification`, `NO_CODE`, `CWE_CODES`, `NAME_PHRASES`, `classify()`.
+- `src/cvestream/domain/publication.py` — `PublicationDecision.impact`, set by `decide()`.
+- `src/cvestream/sources/cisa_kev.py` — permissive `_Entry.cwes`, `_cwes()`, `cwes` on the record.
+- `src/cvestream/state/codec.py` — optional `cwes` key (written only when set, read with `.get()`).
+- `src/cvestream/state/schema.py` — `publication.impact_code/impact_source/impact_evidence`.
+- `src/cvestream/state/migrations/versions/0005_add_publication_impact.py` — new revision (wave 15's only one).
+- `src/cvestream/state/repository.py` — write/read the impact; `StoredPublication.impact`; `StateError` on an unknown stored value.
+- `src/cvestream/pipeline/correlate.py` — `build_vulnerability()` merges `cwes`.
+- `src/cvestream/pipeline/render.py` — `FeedEntry.impact`, code in `_facts()`, `cut_description()`, `description_mode()`, `Full description:` block, `_provenance()`, `render_feed(..., *, description_max_chars=...)`.
+- `src/cvestream/pipeline/run.py` — `description_max_chars` on `run()`/`cycle()`, `FeedEntry.impact`, `RunResult.description`.
+- `src/cvestream/pipeline/summary.py` — `CycleSummary.classification` / `.description`, logged in `cycle.summary`.
+- `src/cvestream/settings.py` — `RenderSettings`, `Settings.render`, `DEFAULT_DESCRIPTION_MAX_CHARS=350`, `MIN_DESCRIPTION_MAX_CHARS=100`.
+- `src/cvestream/app/runtime.py` — the setting reaches the cycle on both paths (`functools.partial(cycle, ...)` in `_start()`, keyword in `poll_once()`).
+- Tests: `tests/contract/cisa_kev/test_cisa_kev.py`, `tests/unit/state/test_codec.py`, `tests/unit/state/test_db.py`, `tests/unit/state/test_repository.py`, `tests/unit/cli/test_db.py`, `tests/unit/pipeline/test_correlate.py`, `tests/unit/pipeline/test_render.py`, `tests/unit/pipeline/test_run.py`, `tests/unit/pipeline/test_summary.py`, `tests/unit/pipeline/test_cycle.py`, `tests/unit/domain/test_classification.py` (new), `tests/unit/domain/test_publication.py`, `tests/unit/test_settings.py`, `tests/unit/app/test_runtime.py`.
+- Docs: `docs/operations.md`, `docs/configuration.md`, `docs/sources.md`, `settings.example.yaml`, `CHANGELOG.md`.
+- Planning docs: `_bmad-output/planning-artifacts/architecture.md`, `_bmad-output/project-context.md`, `_bmad-output/planning-artifacts/prds/prd-cvestream-2026-10-26/prd.md` (FR-31), `_bmad-output/planning-artifacts/epics.md` (FR inventory line, Story 6.2 provenance AC).
+- `_bmad-output/implementation-artifacts/sprint-status.yaml` — story status.
 
 ### Change Log
 
 - 2026-12-06: story created (status `ready-for-dev`).
 - 2026-12-06: spec review addressed (provenance decision made explicit with PRD/epics amendments, `tests/unit/cli/test_db.py` head revision, AC 6 wording, AC 12 migration list dropped, daemon-path wiring test).
+- 2026-12-06: implemented tasks 1-9; all gates green except the local docker build (ghcr.io pull refused behind the corporate proxy; CI is the gate); status `review`.
