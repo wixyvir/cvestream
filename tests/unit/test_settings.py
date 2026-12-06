@@ -424,3 +424,52 @@ def test_http_port_bounds(port: str) -> None:
 def test_http_unknown_key_is_rejected() -> None:
     with pytest.raises(ValidationError):
         load_settings(_env(CVESTREAM_HTTP__PUBLIC__TLS="on"))
+
+
+# --- render (story 6.2): render.description_max_chars ---
+
+
+def test_render_description_max_chars_defaults_to_350() -> None:
+    settings = load_settings({})
+    assert settings.render.description_max_chars == 350
+
+
+def test_render_description_max_chars_from_environment() -> None:
+    settings = load_settings(_env(CVESTREAM_RENDER__DESCRIPTION_MAX_CHARS="200"))
+    assert settings.render.description_max_chars == 200
+
+
+def test_render_description_max_chars_from_yaml(tmp_path: Path) -> None:
+    path = _write_yaml(tmp_path, "render:\n  description_max_chars: 250\n")
+    settings = load_settings(_env(CVESTREAM_SETTINGS_FILE=str(path)))
+    assert settings.render.description_max_chars == 250
+
+
+@pytest.mark.parametrize("value", ["99", "0", "-5"])
+def test_render_description_max_chars_below_100_is_rejected(value: str) -> None:
+    with pytest.raises(ValidationError):
+        load_settings(_env(CVESTREAM_RENDER__DESCRIPTION_MAX_CHARS=value))
+
+
+def test_render_description_max_chars_below_100_is_rejected_in_yaml(
+    tmp_path: Path,
+) -> None:
+    path = _write_yaml(tmp_path, "render:\n  description_max_chars: 99\n")
+    with pytest.raises(ValidationError):
+        load_settings(_env(CVESTREAM_SETTINGS_FILE=str(path)))
+
+
+def test_render_description_max_chars_100_is_accepted() -> None:
+    settings = load_settings(_env(CVESTREAM_RENDER__DESCRIPTION_MAX_CHARS="100"))
+    assert settings.render.description_max_chars == 100
+
+
+def test_render_unknown_key_is_rejected() -> None:
+    with pytest.raises(ValidationError):
+        load_settings(_env(CVESTREAM_RENDER__BOGUS="1"))
+
+
+def test_render_unknown_yaml_key_is_rejected(tmp_path: Path) -> None:
+    path = _write_yaml(tmp_path, "render:\n  colour: red\n")
+    with pytest.raises(ValidationError):
+        load_settings(_env(CVESTREAM_SETTINGS_FILE=str(path)))

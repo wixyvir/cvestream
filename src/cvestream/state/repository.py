@@ -14,6 +14,7 @@ from itertools import batched
 from sqlalchemy import Connection, Table, delete, func, insert, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 
+from cvestream.domain.classification import Classification, ImpactCode, ImpactSource
 from cvestream.domain.matcher import PassThrough
 from cvestream.domain.model import SourceRecord
 from cvestream.domain.publication import PastPublication, PublicationDecision
@@ -28,6 +29,22 @@ _CHUNK = 500
 
 def _chunks[T](items: Iterable[T]) -> Iterator[tuple[T, ...]]:
     return batched(items, _CHUNK, strict=False)
+
+
+def _impact_of(
+    code: str | None, source: str | None, evidence: str | None
+) -> Classification | None:
+    """The stored impact of a publication row; `None` when `impact_source` is NULL."""
+    if source is None:
+        return None
+    try:
+        return Classification(
+            None if code is None else ImpactCode(code),
+            ImpactSource(source),
+            evidence,
+        )
+    except ValueError:
+        raise StateError("stored publication names an unknown impact code") from None
 
 
 def _upsert(
@@ -80,6 +97,8 @@ class StoredPublication:
     is_fresh: bool | None
     # `None` when the row is published on its own, or older than the column.
     group_guid: str | None
+    # The impact code (story 6.2); `None` on rows older than the impact columns.
+    impact: Classification | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -357,6 +376,13 @@ class Repository:
                 is_known_exploited=decision.is_known_exploited,
                 is_fresh=decision.is_fresh,
                 group_guid=group_guid,
+                impact_code=(
+                    decision.impact.code.value
+                    if decision.impact.code is not None
+                    else None
+                ),
+                impact_source=decision.impact.source.value,
+                impact_evidence=decision.impact.evidence,
                 products_json=list(decision.products),
                 labels_json=sorted(label.value for label in decision.labels),
                 published_at=published_at,
@@ -382,6 +408,9 @@ class Repository:
                     schema.publication.c.is_known_exploited,
                     schema.publication.c.is_fresh,
                     schema.publication.c.group_guid,
+                    schema.publication.c.impact_code,
+                    schema.publication.c.impact_source,
+                    schema.publication.c.impact_evidence,
                     schema.publication.c.products_json,
                     schema.publication.c.labels_json,
                     schema.publication.c.published_at,
@@ -409,6 +438,9 @@ class Repository:
                         published_at=row.published_at,
                         is_fresh=row.is_fresh,
                         group_guid=row.group_guid,
+                        impact=_impact_of(
+                            row.impact_code, row.impact_source, row.impact_evidence
+                        ),
                     )
                 )
         return found

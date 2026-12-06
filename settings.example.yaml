@@ -72,6 +72,16 @@ log:
   # Env: CVESTREAM_LOG__FORMAT
   format: json
 
+render:
+  # A description longer than this many characters is cut at a sentence
+  # boundary in the first paragraph of an item (what Slack's RSS app shows,
+  # about 495 plain-text characters for the whole item; the facts line and
+  # Matched: take the rest) and ends with "…"; the full text follows further
+  # down under "Full description:". At least 100; no upper limit (a large
+  # value disables the cut in practice).
+  # Env: CVESTREAM_RENDER__DESCRIPTION_MAX_CHARS
+  description_max_chars: 350
+
 sources:
   # Polling settings per source: euvd, cisa_kev, cert_eu.
   euvd:

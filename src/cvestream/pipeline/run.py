@@ -38,10 +38,12 @@ from cvestream.pipeline.render import (
     FeedEntry,
     RenderedFeed,
     count_items,
+    description_mode,
     etag_of,
     render_feed,
 )
 from cvestream.pipeline.summary import log_summary, summarize
+from cvestream.settings import DEFAULT_DESCRIPTION_MAX_CHARS
 from cvestream.sources.base import FetchResult
 from cvestream.state.db import State
 from cvestream.state.repository import StoredFeed
@@ -72,6 +74,10 @@ class RunResult:
     # Per enabled endpoint with require_score: not-yet-published vulnerabilities
     # it held back.
     held_back: Mapping[str, int]
+    # Description modes of the run's decisions rendered as single items (story
+    # 6.2): `verbatim` / `truncated`, zeros included. Group members and
+    # decisions without any description are not counted.
+    description: Mapping[str, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -121,12 +127,15 @@ def run(
     snapshot: ConfigSnapshot,
     batches: Sequence[SourceBatch],
     clock: Clock,
+    *,
+    description_max_chars: int = DEFAULT_DESCRIPTION_MAX_CHARS,
 ) -> RunResult:
     """Apply `batches` and decide what each enabled endpoint publishes now."""
     started = time.monotonic()
     now = clock.now()
     decided: list[PublicationDecision] = []
     feeds: dict[str, RenderedFeed] = {}
+    description = {"verbatim": 0, "truncated": 0}
     with state.transaction() as repository:
         correlation = correlate(
             repository,
@@ -224,6 +233,14 @@ def run(
                     vulnerability_id, decision, now, group_guid=group_guid
                 )
                 decided.append(decision)
+                # Counted only for decisions rendered as single items, and only
+                # when there is a description (story 6.2, AC 10).
+                if group_guid is None:
+                    mode = description_mode(
+                        vulnerabilities[vulnerability_id], description_max_chars
+                    )
+                    if mode is not None:
+                        description[mode] += 1
                 fields: dict[str, object] = {
                     "endpoint_id": decision.endpoint_id,
                     "vuln_id": decision.primary_id,
@@ -260,10 +277,13 @@ def run(
                     vulnerability=vulnerabilities[p.vulnerability_id],
                     is_fresh=p.is_fresh,
                     group_guid=p.group_guid,
+                    impact=p.impact,
                 )
                 for p in publications.get(endpoint.id, [])
             ]
-            xml = render_feed(endpoint, entries)
+            xml = render_feed(
+                endpoint, entries, description_max_chars=description_max_chars
+            )
             etag = etag_of(xml)
             old = previous.get(endpoint.id)
             changed_at = old.changed_at if old is not None and old.etag == etag else now
@@ -290,6 +310,7 @@ def run(
         touched=len(correlation.touched),
         feeds=MappingProxyType(feeds),
         held_back=MappingProxyType(held_back),
+        description=MappingProxyType(description),
     )
     log.info(
         "pipeline.completed",
@@ -329,6 +350,8 @@ def cycle(
     snapshot: ConfigSnapshot,
     outcomes: Sequence[SourceOutcome],
     clock: Clock,
+    *,
+    description_max_chars: int = DEFAULT_DESCRIPTION_MAX_CHARS,
 ) -> CycleResult:
     """One pipeline cycle: reload the config, run, log `cycle.summary`."""
     started = time.monotonic()
@@ -336,7 +359,9 @@ def cycle(
     batches = [
         SourceBatch(o.source, o.result) for o in outcomes if o.result is not None
     ]
-    result = run(state, snapshot, batches, clock)
+    result = run(
+        state, snapshot, batches, clock, description_max_chars=description_max_chars
+    )
     duration_ms = round((time.monotonic() - started) * 1000)
     log_summary(summarize(outcomes, snapshot, result, duration_ms))
     return CycleResult(snapshot=snapshot, run=result)

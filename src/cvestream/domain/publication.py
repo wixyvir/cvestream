@@ -22,6 +22,7 @@ from collections.abc import Iterable, Sequence
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 
+from cvestream.domain.classification import NO_CODE, Classification, classify
 from cvestream.domain.identity import alias_sort_key
 from cvestream.domain.matcher import MatchResult, PassThrough
 from cvestream.domain.model import Vulnerability
@@ -71,6 +72,9 @@ class PublicationDecision:
     # True when a `new` decision happened on the vulnerability's first UTC
     # publication day. Stored, never recomputed.
     is_fresh: bool = False
+    # The impact code (story 6.2, FR-28), decided once with the decision and
+    # stored, never recomputed.
+    impact: Classification = NO_CODE
 
 
 def _kind(
@@ -130,6 +134,7 @@ def decide(
         products=tuple(m.entry.name for m in match.matches),
         labels=match.labels,
         is_fresh=_is_fresh(vulnerability, kind, now),
+        impact=classify(vulnerability),
     )
 
 

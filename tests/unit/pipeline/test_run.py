@@ -5,10 +5,16 @@ from pathlib import Path
 from types import MappingProxyType
 
 import pytest
+import respx
 from sqlalchemy import Table, select
 from structlog.testing import capture_logs
 
 from cvestream.config.provider import ConfigSnapshot
+from cvestream.domain.classification import (
+    Classification,
+    ImpactCode,
+    ImpactSource,
+)
 from cvestream.domain.endpoint import Endpoint, ProductEntry, Rules
 from cvestream.domain.matcher import PassThrough
 from cvestream.domain.model import (
@@ -20,6 +26,7 @@ from cvestream.domain.model import (
     SourceRecord,
 )
 from cvestream.domain.publication import PublicationDecision
+from cvestream.http import HttpClient
 from cvestream.pipeline.run import (
     RunResult,
     SourceBatch,
@@ -28,6 +35,7 @@ from cvestream.pipeline.run import (
     run,
 )
 from cvestream.sources.base import FetchResult
+from cvestream.sources.cisa_kev import CATALOG_URL, CisaKevAdapter
 from cvestream.state import schema
 from cvestream.state.db import State
 from cvestream.state.repository import Repository, StoredFeed
@@ -1209,6 +1217,171 @@ def test_held_back_is_not_counted_again_for_an_untouched_vulnerability(
         fake_clock,
     )
     assert fourth.held_back == {"team-php": 1}
+
+
+# --- story 6.2: the impact code is decided once, stored, rendered (FR-28) ---
+
+KEV_FIXTURE = (
+    Path(__file__).parents[2] / "fixtures" / "cisa_kev" / "cisa_kev_catalog.json"
+)
+
+
+def _kev_cwe(
+    clock: FakeClock,
+    cve: str = CVE,
+    cwes: tuple[str, ...] = ("CWE-94",),
+    description: str = "A flaw in php",
+) -> SourceRecord:
+    now = clock.now()
+    return SourceRecord(
+        source="cisa_kev",
+        record_id=cve,
+        observed_at=now,
+        aliases=(cve,),
+        description=Sourced(description, "cisa_kev", now),
+        kev=(
+            Sourced(
+                KevEntry(KevCatalog.CISA_KEV, added_at=now - timedelta(minutes=5)),
+                "cisa_kev",
+                now,
+            ),
+        ),
+        cwes=Sourced(cwes, "cisa_kev", now),
+    )
+
+
+def test_a_decision_carries_its_classification_into_the_row_and_the_feed(
+    state: State, fake_clock: FakeClock
+) -> None:
+    snapshot = _snapshot(_endpoint())
+    result = run(state, snapshot, [_batch(_kev_cwe(fake_clock))], fake_clock)
+    assert _kinds(result) == [("team-php", "new")]
+    decision = result.decisions[0]
+    assert decision.impact == Classification(
+        ImpactCode.RCE, ImpactSource.KEV_CWE, "CWE-94"
+    )
+    with state.transaction() as repo:
+        row = repo._connection.execute(select(schema.publication)).one()
+    assert row.impact_code == "RCE"
+    assert row.impact_source == "kev_cwe"
+    assert row.impact_evidence == "CWE-94"
+    # the stored row round-trips into the entry the feed is rendered from
+    with state.transaction() as repo:
+        (stored,) = repo.publications_since(["team-php"], START)["team-php"]
+    assert stored.impact == Classification(
+        ImpactCode.RCE, ImpactSource.KEV_CWE, "CWE-94"
+    )
+
+
+def test_a_decision_without_kev_data_stores_the_none_source(
+    state: State, fake_clock: FakeClock
+) -> None:
+    result = run(state, _snapshot(_endpoint()), [_batch(_euvd(fake_clock))], fake_clock)
+    assert result.decisions[0].impact == Classification(None, ImpactSource.NONE, None)
+    with state.transaction() as repo:
+        row = repo._connection.execute(select(schema.publication)).one()
+    assert row.impact_code is None
+    assert row.impact_source == "none"
+    assert row.impact_evidence is None
+
+
+def test_the_description_limit_reaches_the_renderer(
+    state: State, fake_clock: FakeClock
+) -> None:
+    long_description = "word " * 200  # 1000 chars
+    result = run(
+        state,
+        _snapshot(_endpoint()),
+        [_batch(_euvd(fake_clock, description=long_description))],
+        fake_clock,
+        description_max_chars=100,
+    )
+    xml = result.feeds["team-php"].xml
+    assert b"Full description:" in xml
+    assert "\N{HORIZONTAL ELLIPSIS}".encode() in xml
+    # the rendered feed shows the stored impact code and the provenance line
+    assert b"Provenance:" in xml
+
+
+def test_the_description_counter_counts_single_items_only(
+    state: State, fake_clock: FakeClock
+) -> None:
+    grouped = _snapshot(_endpoint(group_by_product=True))
+    burst = run(state, grouped, [_batch(*_euvd_records(fake_clock, 3))], fake_clock)
+    assert len(burst.decisions) == 3
+    # group members are not counted
+    assert burst.description == {"verbatim": 0, "truncated": 0}
+    fake_clock.advance(timedelta(minutes=15))
+    single = run(
+        state,
+        _snapshot(_endpoint()),
+        [_batch(_euvd(fake_clock, record_id="EUVD-2026-9", cve="CVE-2026-1009"))],
+        fake_clock,
+    )
+    assert _kinds(single) == [("team-php", "new")]
+    assert single.description == {"verbatim": 1, "truncated": 0}
+    # a decision without any description is not counted either
+    fake_clock.advance(timedelta(minutes=15))
+    no_description = replace(
+        _euvd(fake_clock, record_id="EUVD-2026-10", cve="CVE-2026-1010"),
+        description=None,
+    )
+    bare = run(state, _snapshot(_endpoint()), [_batch(no_description)], fake_clock)
+    assert _kinds(bare) == [("team-php", "new")]
+    assert bare.description == {"verbatim": 0, "truncated": 0}
+
+
+def test_the_rendered_feed_shows_the_code_and_the_provenance(
+    state: State, fake_clock: FakeClock
+) -> None:
+    result = run(
+        state, _snapshot(_endpoint()), [_batch(_kev_cwe(fake_clock))], fake_clock
+    )
+    item = ET.fromstring(result.feeds["team-php"].xml).find("channel/item")  # noqa: S314
+    assert item is not None
+    description = item.findtext("description") or ""
+    first_line = description.split("<br/>")[0]
+    assert "RCE" in first_line
+    assert "Provenance:" in description
+    assert "code KEV CWE-94" in description
+    assert "text CISA KEV" in description
+
+
+@pytest.mark.anyio
+async def test_the_first_kev_fetch_with_cwes_re_stores_once_and_reposts_nothing(
+    state: State, fake_clock: FakeClock, respx_mock: respx.MockRouter
+) -> None:
+    # AC 11: a state written without `cwes`, then the same catalogue with them.
+    respx_mock.get(CATALOG_URL).respond(200, content=KEV_FIXTURE.read_bytes())
+
+    async def no_sleep(_delay: float) -> None:
+        return None
+
+    async with HttpClient(sleep=no_sleep, random=lambda: 0.0, max_attempts=2) as http:
+        fetched = await CisaKevAdapter(http, fake_clock).fetch(None)
+    assert all(r.cwes is not None for r in fetched.records)
+    stripped = tuple(replace(r, cwes=None) for r in fetched.records)
+    snapshot = _snapshot(_endpoint())
+    kev_batch = lambda result: SourceBatch(  # noqa: E731
+        "cisa_kev", result
+    )
+    first = run(
+        state,
+        snapshot,
+        [kev_batch(FetchResult(records=stripped, next_cursor=None))],
+        fake_clock,
+    )
+    assert first.changed == 4
+    assert first.decisions == ()
+    fake_clock.advance(timedelta(minutes=15))
+    second = run(state, snapshot, [kev_batch(fetched)], fake_clock)
+    # every entry with CWEs is re-stored once, nothing is re-posted
+    assert second.changed == 4
+    assert second.decisions == ()
+    fake_clock.advance(timedelta(minutes=15))
+    third = run(state, snapshot, [kev_batch(fetched)], fake_clock)
+    assert third.changed == 0
+    assert third.decisions == ()
 
 
 def test_an_already_published_vulnerability_is_not_held_back(
