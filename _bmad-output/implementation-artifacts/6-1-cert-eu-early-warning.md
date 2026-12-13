@@ -508,4 +508,4 @@ Nothing version-sensitive: the story uses the standard library `re`, Pydantic fe
 
 ### Change Log
 
-- 2026-12-06: implemented FR-29 (stated CERT-EU score per CVE + `cert_eu_early_warning` opt-in), all ACs 1-8 satisfied, gates green, status → review. Commits: `e19cc03` (story), `30d0704` (spec review), `6b1122d` (stated score, incl. the review's parser fixes and the ty annotation), `20a06c7` (endpoint rule + schema), `05c1b79` (docs), `3c7d8ae` (planning docs); bookkeeping commit follows. PR: wixyvir/cvestream#61.
+- 2026-12-06: implemented FR-29 (stated CERT-EU score per CVE + `cert_eu_early_warning` opt-in), all ACs 1-8 satisfied, gates green, status → review. Commits: `e19cc03` (story), `30d0704` (spec review), `6b1122d` (stated score, incl. the review's parser fixes and the ty annotation), `20a06c7` (endpoint rule + schema), `05c1b79` (docs), `3c7d8ae` (planning docs), `3468df7` + this commit (bookkeeping). PR: wixyvir/cvestream#61.
