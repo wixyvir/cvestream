@@ -28,7 +28,7 @@ CATALOG_URL = "https://www.cisa.gov/sites/default/files/feeds/known_exploited_vu
 CATALOG_PAGE = "https://www.cisa.gov/known-exploited-vulnerabilities-catalog"
 
 _CVE_PATTERN = re.compile(r"CVE-\d{4}-\d{4,}")
-_CWE_PATTERN = re.compile(r"CWE-\d+")
+_CWE_PATTERN = re.compile(r"CWE-(\d+)", re.ASCII)
 
 log = structlog.get_logger()
 
@@ -51,10 +51,12 @@ class _Entry(BaseModel):
 
 
 def _cwes(value: object) -> tuple[str, ...] | None:
-    """`CWE-<n>` IDs only: stripped, upper-cased, source order, no duplicates.
+    """`CWE-<n>` IDs only: stripped, upper-cased, ASCII digits, no leading
+    zeros, source order, no duplicates.
 
-    Anything else (placeholders such as `NVD-CWE-noinfo`, numbers) is dropped;
-    a missing, `None`, non-list or all-dropped value is `None`.
+    Anything else (placeholders such as `NVD-CWE-noinfo`, numbers, non-ASCII
+    digits) is dropped; a missing, `None`, non-list or all-dropped value is
+    `None`.
     """
     if not isinstance(value, list):
         return None
@@ -62,8 +64,11 @@ def _cwes(value: object) -> tuple[str, ...] | None:
     for item in value:
         if not isinstance(item, str):
             continue
-        cwe = item.strip().upper()
-        if _CWE_PATTERN.fullmatch(cwe) is not None and cwe not in found:
+        match = _CWE_PATTERN.fullmatch(item.strip().upper())
+        if match is None:
+            continue
+        cwe = f"CWE-{int(match.group(1))}"
+        if cwe not in found:
             found.append(cwe)
     return tuple(found) if found else None
 

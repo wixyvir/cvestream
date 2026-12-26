@@ -195,6 +195,8 @@ async def test_cwes_are_kept_with_their_source(
         ("not-a-list", None),
         ("placeholders-only", None),
         ("mixed", ("CWE-79", "CWE-94")),
+        ("leading-zeros", ("CWE-94",)),
+        ("unicode-digits", None),
     ],
 )
 async def test_missing_empty_or_odd_cwes_are_none(
@@ -215,8 +217,14 @@ async def test_missing_empty_or_odd_cwes_are_none(
         entry["cwes"] = "CWE-79"
     elif edit == "placeholders-only":
         entry["cwes"] = ["NVD-CWE-noinfo", "NVD-CWE-Other", 7]
-    else:
+    elif edit == "mixed":
         entry["cwes"] = [" cwe-79 ", "CWE-79", "NVD-CWE-noinfo", 7, "cwe-94"]
+    elif edit == "leading-zeros":
+        # normalised, and de-duplicated with the plain form
+        entry["cwes"] = ["CWE-094", "CWE-94", "cwe-0094"]
+    else:
+        # non-ASCII digits never match
+        entry["cwes"] = ["CWE-\N{ARABIC-INDIC DIGIT NINE}\N{ARABIC-INDIC DIGIT FOUR}"]
     _serve(respx_mock, catalog)
     adapter, http = make_adapter()
     async with http:
