@@ -166,6 +166,18 @@
           "description": "Match only an affected product whose whole name equals the name or an alias (case-insensitive); vendor names and the description are never used for matching. Cannot be combined with match_description: true.",
           "title": "Exact",
           "type": "boolean"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SummaryMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "AI summary mode for items matching this entry (story 6.3): 'off', 'on_overflow' or 'always'. Null (the default) inherits llm.summary from the settings. Quote 'off': YAML reads it as false."
         }
       },
       "required": [
@@ -173,6 +185,16 @@
       ],
       "title": "ProductEntryConfig",
       "type": "object"
+    },
+    "SummaryMode": {
+      "description": "When an AI summary is asked for (story 6.3, FR-33).",
+      "enum": [
+        "off",
+        "on_overflow",
+        "always"
+      ],
+      "title": "SummaryMode",
+      "type": "string"
     }
   },
   "additionalProperties": false,

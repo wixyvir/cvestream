@@ -25,7 +25,7 @@ from pydantic import (
     model_validator,
 )
 
-from cvestream.domain.endpoint import Endpoint, ProductEntry, Rules
+from cvestream.domain.endpoint import Endpoint, ProductEntry, Rules, SummaryMode
 from cvestream.domain.version import parse_version
 
 SCHEMA_VERSION = 1
@@ -146,12 +146,29 @@ class ProductEntryConfig(BaseModel):
             "match_description: true."
         ),
     )
+    summary: SummaryMode | None = Field(
+        default=None,
+        description=(
+            "AI summary mode for items matching this entry (story 6.3): "
+            "'off', 'on_overflow' or 'always'. Null (the default) inherits "
+            "llm.summary from the settings. Quote 'off': YAML reads it as false."
+        ),
+    )
 
     @field_validator("min_version", mode="before")
     @classmethod
     def _quoted(cls, value: object) -> object:
         if isinstance(value, int | float) and not isinstance(value, bool):
             msg = "must be a quoted string (YAML reads 8.10 as the number 8.1)"
+            raise ValueError(msg)
+        return value
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _quoted_summary(cls, value: object) -> object:
+        # PyYAML reads unquoted `off` as False.
+        if isinstance(value, bool):
+            msg = "must be a quoted string (YAML reads off as false)"
             raise ValueError(msg)
         return value
 
@@ -205,6 +222,7 @@ def _to_product(item: str | ProductEntryConfig) -> ProductEntry:
         min_version=parse_version(item.min_version) if item.min_version else None,
         match_description=item.match_description,
         exact=item.exact,
+        summary=item.summary,
     )
 
 
