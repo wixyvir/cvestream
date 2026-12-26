@@ -151,18 +151,21 @@ class HttpClient:
         *,
         headers: Mapping[str, str] | None = None,
         max_bytes: int = DEFAULT_MAX_BYTES,
+        timeout: float | None = None,
     ) -> bytes:
         """POST a JSON `payload` to `url` and return the body.
 
         Shares the retry loop with `get()` (timeouts, 5xx, 429). Redirects are
         never followed: a redirect would send the payload, and possibly an
         authorization header, elsewhere. A 3xx is a non-2xx and surfaces as
-        `HttpStatusError`, not retried.
+        `HttpStatusError`, not retried. `timeout` (seconds) overrides the
+        client's timeout for this request; `None` keeps the client default.
         """
         body = json.dumps(payload).encode("utf-8")
         request_headers = {"Content-Type": "application/json"}
         if headers:
             request_headers.update(headers)
+        request_timeout = httpx.Timeout(timeout) if timeout is not None else None
         attempt = 1
         while True:
             try:
@@ -173,6 +176,7 @@ class HttpClient:
                     headers=request_headers,
                     max_bytes=max_bytes,
                     follow_redirects=False,
+                    timeout=request_timeout,
                 )
             except _RetryableError as failure:
                 delay = self._retry_delay(failure, attempt)
@@ -208,16 +212,31 @@ class HttpClient:
         headers: Mapping[str, str] | None = None,
         max_bytes: int,
         follow_redirects: bool = True,
+        timeout: httpx.Timeout | None = None,
     ) -> bytes:
-        try:
-            async with self._client.stream(
+        # `timeout=None` must not be passed to httpx: it would disable the
+        # timeout instead of keeping the client's default.
+        if timeout is None:
+            stream = self._client.stream(
                 method,
                 url,
                 params=params,
                 content=content,
                 headers=headers,
                 follow_redirects=follow_redirects,
-            ) as response:
+            )
+        else:
+            stream = self._client.stream(
+                method,
+                url,
+                params=params,
+                content=content,
+                headers=headers,
+                follow_redirects=follow_redirects,
+                timeout=timeout,
+            )
+        try:
+            async with stream as response:
                 if (
                     follow_redirects
                     and response.url.scheme != "https"

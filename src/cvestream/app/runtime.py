@@ -224,6 +224,7 @@ async def _start(
             base_url=settings.llm.base_url,
             model=settings.llm.model,
             api_key=api_key,
+            timeout=settings.llm.timeout.total_seconds(),
         )
         loop_enricher = LoopEnricher(
             llm_client,
@@ -363,6 +364,7 @@ async def poll_once(
                     base_url=settings.llm.base_url,
                     model=settings.llm.model,
                     api_key=api_key,
+                    timeout=settings.llm.timeout.total_seconds(),
                 )
                 loop_enricher = LoopEnricher(
                     llm_client,

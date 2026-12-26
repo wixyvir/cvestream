@@ -64,10 +64,14 @@ class LlmClient:
         base_url: str,
         model: str,
         api_key: str | None = None,
+        timeout: float | None = None,
     ) -> None:
         self._http = http
         self._url = f"{base_url.rstrip('/')}/chat/completions"
         self._model = model
+        # Per-request read timeout in seconds (llm.timeout); None keeps the
+        # HTTP client's default. httpx stays in cvestream.http.
+        self._timeout = timeout
         self._headers: dict[str, str] = {}
         if api_key is not None:
             self._headers["Authorization"] = f"Bearer {api_key}"
@@ -98,6 +102,7 @@ class LlmClient:
                 payload,
                 headers=self._headers,
                 max_bytes=MAX_RESPONSE_BYTES,
+                timeout=self._timeout,
             )
         except HttpError as exc:
             raise LlmTransportError(f"llm {task.value}: {type(exc).__name__}") from exc

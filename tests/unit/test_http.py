@@ -478,3 +478,27 @@ async def test_post_json_timeout_is_retried(respx_mock: respx.MockRouter) -> Non
     async with _client(recorder) as http:
         assert await http.post_json(POST_URL, {}) == b"ok"
     assert route.call_count == 2
+
+
+@pytest.mark.anyio
+async def test_post_json_honours_a_per_request_timeout(
+    respx_mock: respx.MockRouter,
+) -> None:
+    route = respx_mock.post(POST_URL).respond(200, content=b"{}")
+    async with _client(Recorder()) as http:
+        await http.post_json(POST_URL, {}, timeout=120.0)
+    request = route.calls.last.request
+    timeout = request.extensions["timeout"]
+    assert timeout["read"] == 120.0
+
+
+@pytest.mark.anyio
+async def test_post_json_keeps_the_client_timeout_by_default(
+    respx_mock: respx.MockRouter,
+) -> None:
+    route = respx_mock.post(POST_URL).respond(200, content=b"{}")
+    async with _client(Recorder()) as http:
+        await http.post_json(POST_URL, {})
+    request = route.calls.last.request
+    timeout = request.extensions["timeout"]
+    assert timeout["read"] == 30.0  # DEFAULT_TIMEOUT
