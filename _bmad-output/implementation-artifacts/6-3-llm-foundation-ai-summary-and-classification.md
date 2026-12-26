@@ -107,12 +107,12 @@ so that most items say what they lead to in plain words.
   - [x] 6.2 Split `run()` into plan and write. **Done as its own commit, with every existing test green and unmodified:** `refactor(story-6.3): split a pipeline run into plan and write`.
   - [x] 6.3 Commit `feat(story-6.3): enrich decisions before the run's transaction`. Preview pass + enrichment wiring done: `state.preview()` → build requests → call Enricher → real transaction applies answers, stores verdicts, references from publications. LLM counters in RunResult and cycle.summary.
 
-- [ ] **Task 7: App wiring (AC: 6, 8)**
-  - [ ] 7.1 `app/enricher.py`; wiring in `_start()` and `poll_once()`.
-  - [ ] 7.2 Tests. Commit `feat(story-6.3): run LLM calls on the daemon's event loop`.
+- [x] **Task 7: App wiring (AC: 6, 8)**
+  - [x] 7.1 `app/enricher.py`; wiring in `_start()` and `poll_once()`.
+  - [x] 7.2 Tests. Commit `feat(story-6.3): run LLM calls on the daemon's event loop`.
 
-- [ ] **Task 8: Rendering and counters (AC: 13, 14, 15, 17)**
-  - [ ] 8.1 `render.py`, `summary.py`, `RunResult`. Commit `feat(story-6.3): show AI summaries and codes, and count LLM calls`.
+- [x] **Task 8: Rendering and counters (AC: 13, 14, 15, 17)**
+  - [x] 8.1 `render.py`, `summary.py`, `RunResult`. Commit `feat(story-6.3): show AI summaries and codes, and count LLM calls`.
 
 - [ ] **Task 9: Recorded fixtures and live test (AC: 20)**
   - [ ] 9.1 **Stop and ask Cyprien** for a provider: a Mistral key as a file path (`CVESTREAM_LLM__API_KEY_FILE`), or a local Ollama. Never ask for the key in the conversation. If none is available, leave this task open and say so in the PR; do not write a "recorded" response by hand.
