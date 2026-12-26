@@ -20,6 +20,7 @@ from dataclasses import dataclass, field
 
 import structlog
 
+from cvestream.app.enricher import LoopEnricher
 from cvestream.app.feed_cache import FeedCache, FeedCacheHolder
 from cvestream.app.private_api import RuntimeStatus, SourceStatus, build_private_app
 from cvestream.app.public_api import build_public_app
@@ -46,6 +47,8 @@ from cvestream.config.provider import (
 )
 from cvestream.config.yaml_provider import YamlConfigProvider
 from cvestream.http import HttpClient
+from cvestream.llm.client import LlmClient
+from cvestream.pipeline.enrich import Enrichment
 from cvestream.pipeline.run import SourceOutcome, cycle, load_cursors, load_feeds
 from cvestream.settings import ListenerSettings, Settings, SourcesSettings, state_url
 from cvestream.sources.registry import ScheduledSource, build_sources
@@ -207,6 +210,35 @@ async def _start(
 
     running.http = HttpClient()
     sources = sources_factory(settings.sources, running.http, clock)
+
+    # Build the LLM enricher when enabled (story 6.3).
+    enrichment: Enrichment | None = None
+    if settings.llm.enabled and settings.llm.base_url and settings.llm.model:
+        api_key = (
+            settings.llm.api_key.get_secret_value()
+            if settings.llm.api_key is not None
+            else None
+        )
+        llm_client = LlmClient(
+            running.http,
+            base_url=settings.llm.base_url,
+            model=settings.llm.model,
+            api_key=api_key,
+        )
+        loop_enricher = LoopEnricher(
+            llm_client,
+            loop=asyncio.get_running_loop(),
+            timeout=settings.llm.timeout.total_seconds(),
+            max_calls_per_run=settings.llm.max_calls_per_run,
+            stop=stop,
+            model=settings.llm.model,
+        )
+        enrichment = Enrichment(
+            enricher=loop_enricher,
+            summary=settings.llm.summary,
+            classify=settings.llm.classify,
+        )
+
     worker = PipelineWorker(
         state,
         provider,
@@ -214,7 +246,9 @@ async def _start(
         holder,
         clock,
         run_cycle=functools.partial(
-            cycle, description_max_chars=settings.render.description_max_chars
+            cycle,
+            description_max_chars=settings.render.description_max_chars,
+            enrichment=enrichment,
         ),
     )
     running.worker = asyncio.create_task(worker.work(stop))
@@ -307,19 +341,53 @@ async def poll_once(
             return failure
         cursors = await asyncio.to_thread(load_cursors, state)
         outcomes: list[SourceOutcome] = []
+        # The HTTP client must stay open during the cycle: the LLM enricher
+        # (story 6.3) makes its calls through it. As written before story 6.3,
+        # the client was closed before cycle() and every LLM call would hit a
+        # closed client and fail silently (fail-open).
         async with HttpClient() as http:
             for scheduled in sources_factory(settings.sources, http, clock):
                 adapter = scheduled.adapter
                 outcomes.append(await fetch_outcome(adapter, cursors.get(adapter.name)))
-        await asyncio.to_thread(
-            cycle,
-            state,
-            provider,
-            snapshot,
-            outcomes,
-            clock,
-            description_max_chars=settings.render.description_max_chars,
-        )
+
+            # Build the LLM enricher when enabled (story 6.3).
+            enrichment: Enrichment | None = None
+            if settings.llm.enabled and settings.llm.base_url and settings.llm.model:
+                api_key = (
+                    settings.llm.api_key.get_secret_value()
+                    if settings.llm.api_key is not None
+                    else None
+                )
+                llm_client = LlmClient(
+                    http,
+                    base_url=settings.llm.base_url,
+                    model=settings.llm.model,
+                    api_key=api_key,
+                )
+                loop_enricher = LoopEnricher(
+                    llm_client,
+                    loop=asyncio.get_running_loop(),
+                    timeout=settings.llm.timeout.total_seconds(),
+                    max_calls_per_run=settings.llm.max_calls_per_run,
+                    stop=asyncio.Event(),  # poll_once has no shutdown signal
+                    model=settings.llm.model,
+                )
+                enrichment = Enrichment(
+                    enricher=loop_enricher,
+                    summary=settings.llm.summary,
+                    classify=settings.llm.classify,
+                )
+
+            await asyncio.to_thread(
+                cycle,
+                state,
+                provider,
+                snapshot,
+                outcomes,
+                clock,
+                description_max_chars=settings.render.description_max_chars,
+                enrichment=enrichment,
+            )
         return EXIT_OK
     finally:
         state.dispose()
