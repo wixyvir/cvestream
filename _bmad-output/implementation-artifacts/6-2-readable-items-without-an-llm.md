@@ -4,7 +4,7 @@ baseline_commit: d84cd7a0f34bb066ecffdd0881ed8eb8201318d1
 
 # Story 6.2: Readable items without an LLM
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 <!-- Created from the sprint change proposal 2026-12-06 (epic 6, enrichment for non-security readers). Created non-interactively: every product decision taken by default is listed under "Open questions". -->

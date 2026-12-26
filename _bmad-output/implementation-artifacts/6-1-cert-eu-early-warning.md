@@ -4,7 +4,7 @@ baseline_commit: d84cd7a
 
 # Story 6.1: CERT-EU early warning
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 <!-- Created from the sprint change proposal 2026-12-06 (epic 6, enrichment), FR-29. -->
