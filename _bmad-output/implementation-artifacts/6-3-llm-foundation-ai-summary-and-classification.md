@@ -50,7 +50,7 @@ so that most items say what they lead to in plain words.
 
 ### AI summary (FR-33)
 
-10. **When.** Given a decision rendered as a single item with a non-empty description, when its first matched entry's effective mode is computed (the entry's `summary`, else `llm.summary`), then `off` asks for nothing, `on_overflow` asks only when the shown description is longer than `render.description_max_chars`, and `always` always asks. A stored summary is not shown on an item whose effective mode does not ask for one.
+10. **When.** Given a decision rendered as a single item with a non-empty description, when its effective mode is computed (the first matched entry's `summary`, else the endpoint's `summary`, else `llm.summary`), then `off` asks for nothing, `on_overflow` asks only when the shown description is longer than `render.description_max_chars`, and `always` always asks. A stored summary is not shown on an item whose effective mode does not ask for one.
 
 11. **Once per vulnerability and description.** Given several endpoints publishing the same vulnerability, in one run or later, when the description is the same, then exactly one completion is made and every endpoint uses the same verdict.
 

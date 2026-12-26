@@ -49,6 +49,11 @@ endpoints:
     # item, in near-equal chunks of at most 5 per item, each of at least 3;
     # known-exploited ones are never grouped.
     # group_by_product: false
+    # Optional, default null (inherit llm.summary from the settings). AI
+    # summary mode for every item of this endpoint (story 6.3): "off",
+    # "on_overflow" or "always". A product entry's own summary wins over
+    # this. Quote "off": YAML reads it as false.
+    # summary: on_overflow
     # Required. 32 to 128 characters from A-Z a-z 0-9 _ -, unique across
     # endpoints. This is a PLACEHOLDER: replace it with your own token.
     token: REPLACE-ME-with-secrets-token-urlsafe-32-team-php

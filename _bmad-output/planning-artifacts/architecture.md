@@ -182,7 +182,7 @@ _All versions verified online on 2026-10-26._
 cvestream:v1:schema                   "1"
 cvestream:v1:revision                 integer, INCR by every writer
 cvestream:v1:endpoints                SET of endpoint ids
-cvestream:v1:endpoint:{id}            JSON {name, enabled, min_cvss, kev_only, require_score, group_by_product, cert_eu_early_warning, llm_context}
+cvestream:v1:endpoint:{id}            JSON {name, enabled, min_cvss, kev_only, require_score, group_by_product, cert_eu_early_warning, summary, llm_context}
 cvestream:v1:endpoint:{id}:products   JSON [{name, aliases[], exclude[], min_version, match_description, exact, summary, llm_context}]
 cvestream:v1:token:{id}               feed token (plaintext; own namespace so connector ACLs do not cover it)
 ```

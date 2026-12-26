@@ -62,6 +62,18 @@
           "title": "Cert Eu Early Warning",
           "type": "boolean"
         },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SummaryMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "AI summary mode for every item of this endpoint (story 6.3): 'off', 'on_overflow' or 'always'. Null (the default) inherits llm.summary from the settings; a product entry's own summary wins over this. Quote 'off': YAML reads it as false."
+        },
         "token": {
           "description": "Secret that gives access to the feed, unique across endpoints: 32 to 128 URL-safe characters (A-Z a-z 0-9 _ -).",
           "pattern": "^[A-Za-z0-9_-]{32,128}$",

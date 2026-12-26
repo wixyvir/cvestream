@@ -291,6 +291,23 @@ def _plan(
     )
 
 
+def _entry_summary(
+    endpoint: Endpoint, decision: PublicationDecision
+) -> SummaryMode | None:
+    """The summary mode override for one decision: entry, then endpoint.
+
+    The first matched product entry's own `summary` wins; when it is None
+    the endpoint's `summary` applies; when both are None the global
+    `llm.summary` default is applied downstream (effective_summary_mode).
+    """
+    if decision.products:
+        first = decision.products[0]
+        for pe in endpoint.products:
+            if pe.name == first:
+                return pe.summary if pe.summary is not None else endpoint.summary
+    return endpoint.summary
+
+
 def _find_verdict(
     repository: Repository,
     enricher: Enricher,
@@ -399,21 +416,13 @@ def run(
             ] = []
             for endpoint in preview_plan.endpoints:
                 for pd in preview_plan.planned.get(endpoint.id, []):
-                    entry_summary: SummaryMode | None = None
-                    # Find the first matched entry's summary override.
-                    if pd.decision.products:
-                        first_product = pd.decision.products[0]
-                        for pe in endpoint.products:
-                            if pe.name == first_product:
-                                entry_summary = pe.summary
-                                break
                     planned_tuples.append(
                         (
                             pd.vulnerability_id,
                             pd.decision,
                             pd.group_guid,
                             preview_plan.vulnerabilities[pd.vulnerability_id],
-                            entry_summary,
+                            _entry_summary(endpoint, pd.decision),
                         )
                     )
             candidates = build_candidates(
@@ -536,13 +545,9 @@ def run(
                                     )
 
                         # Summary: reference the verdict for rendering (Task 8).
-                        entry_summary: SummaryMode | None = None
-                        if decision.products:
-                            for pe in endpoint.products:
-                                if pe.name == decision.products[0]:
-                                    entry_summary = pe.summary
-                                    break
-                        mode = effective_summary_mode(entry_summary, enrichment.summary)
+                        mode = effective_summary_mode(
+                            _entry_summary(endpoint, decision), enrichment.summary
+                        )
                         if needs_summary(mode, shown, description_max_chars):
                             answer, verdict = resolve_answer(
                                 vulnerability_id,

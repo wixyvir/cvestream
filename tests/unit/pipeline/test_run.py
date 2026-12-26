@@ -60,13 +60,16 @@ def _endpoint(
     *,
     enabled: bool = True,
     group_by_product: bool = False,
+    summary: SummaryMode | None = None,
+    entry_summary: SummaryMode | None = None,
 ) -> Endpoint:
     return Endpoint(
         id=endpoint_id,
         name=endpoint_id,
-        products=(ProductEntry(name=product),),
+        products=(ProductEntry(name=product, summary=entry_summary),),
         rules=Rules(group_by_product=group_by_product),
         enabled=enabled,
+        summary=summary,
     )
 
 
@@ -1877,3 +1880,52 @@ def test_a_shared_text_does_not_starve_a_second_vulnerability(
     assert decisions["CVE-2026-1001"].impact.code is ImpactCode.RCE  # cached
     assert decisions["CVE-2026-2002"].impact.code is ImpactCode.DOS  # fresh
     assert _count(state, schema.llm_verdict) == 2
+
+
+def test_the_endpoint_summary_mode_applies_without_entry_overrides(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # Endpoint-level summary (story 6.3): one setting for the whole endpoint.
+    enricher = _FakeEnricher({(LlmTask.SUMMARY, _ih()): Answer("Plain words", True)})
+    result = run(
+        state,
+        _snapshot(_endpoint(summary=SummaryMode.ALWAYS)),
+        [_batch(_euvd(fake_clock))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.OFF, classify=False),
+    )
+    assert enricher.calls == 1
+    assert b"Summary (AI):" in result.feeds["team-php"].xml
+    assert result.description == {"verbatim": 0, "truncated": 0, "summary": 1}
+
+
+def test_an_entry_summary_overrides_the_endpoint_mode(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # Resolution order: entry > endpoint > global llm.summary.
+    enricher = _FakeEnricher({(LlmTask.SUMMARY, _ih()): Answer("Plain words", True)})
+    result = run(
+        state,
+        _snapshot(_endpoint(summary=SummaryMode.ALWAYS, entry_summary=SummaryMode.OFF)),
+        [_batch(_euvd(fake_clock))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    assert enricher.calls == 0  # the entry's off wins over endpoint and global
+    assert b"Summary (AI):" not in result.feeds["team-php"].xml
+    assert result.description == {"verbatim": 1, "truncated": 0, "summary": 0}
+
+
+def test_the_global_summary_applies_when_neither_entry_nor_endpoint_set(
+    state: State, fake_clock: FakeClock
+) -> None:
+    enricher = _FakeEnricher({(LlmTask.SUMMARY, _ih()): Answer("Plain words", True)})
+    result = run(
+        state,
+        _snapshot(_endpoint()),
+        [_batch(_euvd(fake_clock))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    assert enricher.calls == 1
+    assert b"Summary (AI):" in result.feeds["team-php"].xml

@@ -536,3 +536,33 @@ def test_summary_unquoted_off_is_refused() -> None:
 def test_summary_unknown_value_is_refused() -> None:
     with pytest.raises(ValidationError):
         ProductEntryConfig(name="php", summary="sometimes")  # type: ignore[arg-type]
+
+
+# --- endpoint-level summary (story 6.3) ------------------------------------------
+
+
+def test_endpoint_summary_accepts_each_mode() -> None:
+    for raw, expected in (
+        ("off", SummaryMode.OFF),
+        ("on_overflow", SummaryMode.ON_OVERFLOW),
+        ("always", SummaryMode.ALWAYS),
+    ):
+        endpoint = _only_endpoint(summary=raw)
+        assert endpoint.summary is expected
+
+
+def test_endpoint_summary_defaults_to_none_and_maps_to_the_domain() -> None:
+    assert _only_endpoint().summary is None
+    assert _only_endpoint().to_domain().summary is None
+    domain = _only_endpoint(summary="always").to_domain()
+    assert domain.summary is SummaryMode.ALWAYS
+
+
+def test_endpoint_summary_unquoted_off_is_refused() -> None:
+    with pytest.raises(ValidationError, match="quoted string"):
+        _only_endpoint(summary=False)
+
+
+def test_endpoint_summary_unknown_value_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        _only_endpoint(summary="sometimes")

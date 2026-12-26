@@ -104,6 +104,20 @@ _EXACT_CONTRADICTION: dict[str, Any] = {
 }
 
 
+def _summary_mode(value: object) -> object:
+    """Coerce a YAML `summary` value to the enum; refuse unquoted `off`.
+
+    Strict mode wants the enum instance, not the raw string. PyYAML reads
+    an unquoted `off` as the boolean False, which is refused with a hint.
+    """
+    if isinstance(value, bool):
+        msg = "must be a quoted string (YAML reads off as false)"
+        raise ValueError(msg)
+    if isinstance(value, str):
+        return SummaryMode(value)
+    return value
+
+
 class ProductEntryConfig(BaseModel):
     model_config = ConfigDict(**_CONFIG, json_schema_extra=_EXACT_CONTRADICTION)
 
@@ -166,14 +180,7 @@ class ProductEntryConfig(BaseModel):
     @field_validator("summary", mode="before")
     @classmethod
     def _quoted_summary(cls, value: object) -> object:
-        # PyYAML reads unquoted `off` as False.
-        if isinstance(value, bool):
-            msg = "must be a quoted string (YAML reads off as false)"
-            raise ValueError(msg)
-        if isinstance(value, str):
-            # Strict mode wants the enum instance, not the raw string.
-            return SummaryMode(value)
-        return value
+        return _summary_mode(value)
 
     @model_validator(mode="after")
     def _exact_contradiction(self) -> ProductEntryConfig:
@@ -274,6 +281,15 @@ class EndpointConfig(BaseModel):
             "No effect without require_score."
         ),
     )
+    summary: SummaryMode | None = Field(
+        default=None,
+        description=(
+            "AI summary mode for every item of this endpoint (story 6.3): "
+            "'off', 'on_overflow' or 'always'. Null (the default) inherits "
+            "llm.summary from the settings; a product entry's own summary "
+            "wins over this. Quote 'off': YAML reads it as false."
+        ),
+    )
     token: FeedToken = Field(
         repr=False,
         description=(
@@ -290,6 +306,11 @@ class EndpointConfig(BaseModel):
             "An endpoint without products matches nothing."
         ),
     )
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _quoted_summary(cls, value: object) -> object:
+        return _summary_mode(value)
 
     @model_validator(mode="after")
     def _unique_product_names(self) -> EndpointConfig:
@@ -323,6 +344,7 @@ class EndpointConfig(BaseModel):
                 cert_eu_early_warning=self.cert_eu_early_warning,
             ),
             enabled=self.enabled,
+            summary=self.summary,
         )
 
 

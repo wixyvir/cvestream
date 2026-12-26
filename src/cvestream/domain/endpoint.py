@@ -57,3 +57,6 @@ class Endpoint:
     rules: Rules = Rules()
     # Ignored by the matcher: the pipeline skips disabled endpoints.
     enabled: bool = True
+    # AI summary mode for the whole endpoint (story 6.3); None inherits
+    # llm.summary from the settings. A product entry's own summary wins.
+    summary: SummaryMode | None = None

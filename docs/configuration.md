@@ -156,6 +156,6 @@ Environment variables: `CVESTREAM_LLM__ENABLED`, `CVESTREAM_LLM__BASE_URL`, `CVE
 
 **Self-hosted providers.** Any OpenAI-compatible `/chat/completions` endpoint works (Ollama, vLLM, …). Use `http://localhost:11434/v1` for a local Ollama; use HTTPS beyond localhost. `base_url` must not carry user info, a query or a fragment.
 
-**Per-product override.** `products[].summary` (`off` | `on_overflow` | `always`, default `null` = inherit `llm.summary`) in `endpoints.yaml` overrides the global mode for items matching that entry. Quote `"off"`: YAML reads unquoted `off` as `false` and the validator refuses it with a hint.
+**Endpoint and per-product overrides.** `summary` (`off` | `on_overflow` | `always`) can be set once per endpoint in `endpoints.yaml` (default `null` = inherit `llm.summary`), and per product entry with `products[].summary` for items matching that entry. The effective mode of an item is resolved in this order: the first matched entry's `summary`, else the endpoint's `summary`, else the global `llm.summary`. Quote `"off"`: YAML reads unquoted `off` as `false` and the validator refuses it with a hint.
 
 **Fail-open and bounded.** Any provider failure (timeout, 4xx/5xx, 429 after retries, malformed response, content-rule rejection) gives no enrichment and the item publishes as without the LLM. One completion takes at most `llm.timeout`; the whole phase at most 5 minutes; a shutdown ends it at once. Verdicts are cached in `llm_verdict` and reused — a rejected answer is not asked again.

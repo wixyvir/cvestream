@@ -150,6 +150,7 @@ _Versions verified online on 2026-10-26 (architecture.md). Before adding any dep
 **LLM enrichment (epic 6):**
 - Off by default and fail-open: any failure or a spent budget gives `None`, and the item publishes.
 - Every answer is stored in `llm_verdict` (task, vulnerability, input hash, prompt version, model) and reused. A published item never gets a regenerated answer. Bump the prompt version whenever a prompt changes.
+- The effective summary mode of an item resolves in this order: the first matched product entry's `summary`, else the endpoint's `summary`, else the global `llm.summary` (story 6.3).
 - AI-written text and codes always carry `(AI)` in the first `<p>`. Numbers, versions, CVE IDs and exploitation status never come from the LLM (exploitation status is a KEV fact). A summary may mention exploitation — the strict wording rule was dropped on 2026-12-26 (story 6.3, open question 4).
 - Malformed model output (invalid JSON, wrong shape, unencodable text) is a failure: `llm.failed`, nothing stored, asked again next run. A well-formed answer that breaks a content rule is rejected: stored with its text, not asked again with the same model and prompt version, never referenced from a publication.
 
