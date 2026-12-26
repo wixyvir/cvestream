@@ -21,6 +21,7 @@ TABLES = {
     "publication",
     "source_cursor",
     "feed_cache",
+    "llm_verdict",
 }
 
 
@@ -31,8 +32,8 @@ def _raw(state: State, sql: str) -> list[tuple[object, ...]]:
 
 def test_migrate_creates_the_schema_at_head(tmp_path: Path) -> None:
     state = State(f"sqlite:///{tmp_path / 'a.db'}")
-    assert state.migrate() == "0005"
-    assert state.current_revision() == "0005"
+    assert state.migrate() == "0006"
+    assert state.current_revision() == "0006"
     with state.raw_sqlite_connection() as raw:
         names = {
             row[0]
@@ -43,8 +44,8 @@ def test_migrate_creates_the_schema_at_head(tmp_path: Path) -> None:
 
 
 def test_second_migrate_is_a_no_op(state: State) -> None:
-    assert state.migrate() == "0005"
-    assert state.current_revision() == "0005"
+    assert state.migrate() == "0006"
+    assert state.current_revision() == "0006"
 
 
 def test_migrate_creates_a_missing_parent_directory(tmp_path: Path) -> None:
@@ -208,8 +209,8 @@ def test_migrating_from_0001_keeps_the_existing_rows(tmp_path: Path) -> None:
     assert state.current_revision() == "0001"
     with state.transaction() as repository:
         repository.set_cursor("euvd", "c1", datetime(2026, 1, 1, tzinfo=UTC))
-    assert state.migrate() == "0005"
-    assert state.current_revision() == "0005"
+    assert state.migrate() == "0006"
+    assert state.current_revision() == "0006"
     with state.transaction() as repository:
         assert repository.cursors() == {"euvd": "c1"}
     assert _raw(state, "SELECT count(*) FROM feed_cache") == [(0,)]
@@ -260,8 +261,8 @@ def test_the_is_fresh_migration_keeps_rows_and_can_be_downgraded(
                 published_at=datetime(2026, 1, 1, tzinfo=UTC),
             )
         )
-    assert state.migrate() == "0005"
-    assert state.current_revision() == "0005"
+    assert state.migrate() == "0006"
+    assert state.current_revision() == "0006"
     # a row from before the column exists reads NULL, not False
     with state.transaction() as repository:
         rows = repository._connection.execute(
@@ -308,8 +309,8 @@ def test_the_group_guid_migration_keeps_rows_and_can_be_downgraded(
                 published_at=datetime(2026, 1, 1, tzinfo=UTC),
             )
         )
-    assert state.migrate() == "0005"
-    assert state.current_revision() == "0005"
+    assert state.migrate() == "0006"
+    assert state.current_revision() == "0006"
     # a row from before the column exists reads NULL, not a group
     with state.transaction() as repository:
         rows = repository._connection.execute(
@@ -357,8 +358,8 @@ def test_the_impact_migration_keeps_rows_and_can_be_downgraded(
                 published_at=datetime(2026, 1, 1, tzinfo=UTC),
             )
         )
-    assert state.migrate() == "0005"
-    assert state.current_revision() == "0005"
+    assert state.migrate() == "0006"
+    assert state.current_revision() == "0006"
     # a row from before the columns exists reads NULL, not a classification
     with state.raw_sqlite_connection() as raw:
         columns = {row[1] for row in raw.execute("PRAGMA table_info(publication)")}

@@ -421,11 +421,21 @@ def test_a_failure_rolls_everything_back(
         published_at: datetime,
         *,
         group_guid: str | None = None,
+        summary_verdict_id: int | None = None,
+        impact_verdict_id: int | None = None,
     ) -> None:
         calls.append(decision.endpoint_id)
         if len(calls) == 2:
             raise RuntimeError("disk full")
-        original(self, vulnerability_id, decision, published_at, group_guid=group_guid)
+        original(
+            self,
+            vulnerability_id,
+            decision,
+            published_at,
+            group_guid=group_guid,
+            summary_verdict_id=summary_verdict_id,
+            impact_verdict_id=impact_verdict_id,
+        )
 
     monkeypatch.setattr(Repository, "add_publication", flaky)
     with pytest.raises(RuntimeError, match="disk full"):

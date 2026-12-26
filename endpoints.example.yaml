@@ -85,6 +85,10 @@ endpoints:
         # never on the description: fewer false positives, but a vulnerability
         # known only from CISA KEV (no products) waits for EUVD data.
         match_description: true
+        # Optional, default null (inherit llm.summary). AI summary mode for
+        # items matching this entry (story 6.3): "off", "on_overflow" or
+        # "always". Quote "off": YAML reads it as false.
+        # summary: on_overflow
       - name: apache http server
         aliases: [httpd]
       - name: cpython

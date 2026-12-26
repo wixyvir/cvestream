@@ -7,6 +7,7 @@ failure surfaces at once and the next poll cycle is the retry.
 """
 
 import asyncio
+import json
 import random as random_module
 import ssl
 from collections.abc import Awaitable, Callable, Mapping
@@ -125,7 +126,54 @@ class HttpClient:
         attempt = 1
         while True:
             try:
-                return await self._attempt(url, params, max_bytes)
+                return await self._attempt(
+                    "GET", url, params=params, max_bytes=max_bytes
+                )
+            except _RetryableError as failure:
+                delay = self._retry_delay(failure, attempt)
+                if delay is None or attempt >= self._max_attempts:
+                    raise failure.final from failure.final.__cause__
+                log.warning(
+                    "http.retried",
+                    url=url,
+                    attempt=attempt,
+                    status=failure.status,
+                    delay=delay,
+                    error_type=type(failure.final).__name__,
+                )
+                await self._sleep(delay)
+                attempt += 1
+
+    async def post_json(
+        self,
+        url: str,
+        payload: Mapping[str, object],
+        *,
+        headers: Mapping[str, str] | None = None,
+        max_bytes: int = DEFAULT_MAX_BYTES,
+    ) -> bytes:
+        """POST a JSON `payload` to `url` and return the body.
+
+        Shares the retry loop with `get()` (timeouts, 5xx, 429). Redirects are
+        never followed: a redirect would send the payload, and possibly an
+        authorization header, elsewhere. A 3xx is a non-2xx and surfaces as
+        `HttpStatusError`, not retried.
+        """
+        body = json.dumps(payload).encode("utf-8")
+        request_headers = {"Content-Type": "application/json"}
+        if headers:
+            request_headers.update(headers)
+        attempt = 1
+        while True:
+            try:
+                return await self._attempt(
+                    "POST",
+                    url,
+                    content=body,
+                    headers=request_headers,
+                    max_bytes=max_bytes,
+                    follow_redirects=False,
+                )
             except _RetryableError as failure:
                 delay = self._retry_delay(failure, attempt)
                 if delay is None or attempt >= self._max_attempts:
@@ -151,19 +199,38 @@ class HttpClient:
         return self._random() * ceiling
 
     async def _attempt(
-        self, url: str, params: Mapping[str, str | int] | None, max_bytes: int
+        self,
+        method: str,
+        url: str,
+        *,
+        params: Mapping[str, str | int] | None = None,
+        content: bytes | None = None,
+        headers: Mapping[str, str] | None = None,
+        max_bytes: int,
+        follow_redirects: bool = True,
     ) -> bytes:
         try:
-            async with self._client.stream("GET", url, params=params) as response:
-                if response.url.scheme != "https" and httpx.URL(url).scheme == "https":
+            async with self._client.stream(
+                method,
+                url,
+                params=params,
+                content=content,
+                headers=headers,
+                follow_redirects=follow_redirects,
+            ) as response:
+                if (
+                    follow_redirects
+                    and response.url.scheme != "https"
+                    and httpx.URL(url).scheme == "https"
+                ):
                     # A redirect must not downgrade to plain HTTP (no TLS at all).
-                    msg = f"GET {url}: redirected to a non-HTTPS URL"
+                    msg = f"{method} {url}: redirected to a non-HTTPS URL"
                     raise HttpTransportError(msg)
                 status = response.status_code
                 if status == 429 or status >= 500:
                     raise _RetryableError(
                         HttpStatusError(
-                            f"GET {url}: HTTP {status}", status_code=status
+                            f"{method} {url}: HTTP {status}", status_code=status
                         ),
                         status=status,
                         retry_after=self._parse_retry_after(
@@ -171,15 +238,15 @@ class HttpClient:
                         ),
                     )
                 if not response.is_success:
-                    msg = f"GET {url}: HTTP {status}"
+                    msg = f"{method} {url}: HTTP {status}"
                     raise HttpStatusError(msg, status_code=status)
-                return await _read_body(response, url, max_bytes)
+                return await _read_body(response, f"{method} {url}", max_bytes)
         except httpx.TimeoutException as exc:
-            final = HttpTransportError(f"GET {url}: {type(exc).__name__}")
+            final = HttpTransportError(f"{method} {url}: {type(exc).__name__}")
             final.__cause__ = exc
             raise _RetryableError(final, status=None, retry_after=None) from exc
         except httpx.RequestError as exc:
-            msg = f"GET {url}: {type(exc).__name__}"
+            msg = f"{method} {url}: {type(exc).__name__}"
             raise HttpTransportError(msg) from exc
 
     def _parse_retry_after(self, value: str | None) -> float | None:
@@ -197,16 +264,16 @@ class HttpClient:
         return max(0.0, (when - self._clock.now()).total_seconds())
 
 
-async def _read_body(response: httpx.Response, url: str, max_bytes: int) -> bytes:
+async def _read_body(response: httpx.Response, label: str, max_bytes: int) -> bytes:
     declared = response.headers.get("Content-Length")
     if declared is not None and declared.isascii() and declared.isdigit():
         if int(declared) > max_bytes:
-            msg = f"GET {url}: Content-Length {declared} exceeds {max_bytes} bytes"
+            msg = f"{label}: Content-Length {declared} exceeds {max_bytes} bytes"
             raise HttpResponseTooLargeError(msg)
     body = bytearray()
     async for chunk in response.aiter_bytes():
         body.extend(chunk)
         if len(body) > max_bytes:
-            msg = f"GET {url}: body exceeds {max_bytes} bytes"
+            msg = f"{label}: body exceeds {max_bytes} bytes"
             raise HttpResponseTooLargeError(msg)
     return bytes(body)

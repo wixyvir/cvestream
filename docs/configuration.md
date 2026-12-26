@@ -132,3 +132,30 @@ Exit code 0 when valid (one line on stdout). Exit code 2 when invalid or unreada
 The daemon reloads the file by itself, without a restart. The revision of the file is the SHA-256 of its bytes: any change, comments included, triggers a reload. The check runs at the start of every pipeline cycle, so a change applies at the next cycle, that is the next source fetch (within the polling interval, 15 minutes by default). It covers endpoints, product lists, rules, `enabled` flags and tokens: a rotated token serves the new URL at once and the old one answers `404`.
 
 When the new content is invalid, the daemon keeps the last valid configuration and logs `config.rejected` with the field errors (never a token). When the file cannot be read, it keeps it too and logs `config.unavailable`. See [operations.md](operations.md).
+
+## LLM enrichment (optional, story 6.3)
+
+Off by default. With `llm.enabled: false` nothing changes: no request, no extra database pass, byte-identical feeds.
+
+```yaml
+# settings.yaml
+llm:
+  enabled: true
+  base_url: https://api.mistral.ai/v1   # includes the version path; no trailing slash needed
+  model: mistral-small-latest
+  # api_key: ...        # optional (Ollama needs none); secret, prefer CVESTREAM_LLM__API_KEY_FILE
+  timeout: PT30S        # one completion, retries included; > 0, at most 120 s
+  max_calls_per_run: 50 # 1 to 1000
+  summary: on_overflow  # "off" | "on_overflow" | "always" — quote "off" (YAML reads it as false)
+  classify: true        # ask for an impact code when KEV gives none
+```
+
+Environment variables: `CVESTREAM_LLM__ENABLED`, `CVESTREAM_LLM__BASE_URL`, `CVESTREAM_LLM__MODEL`, `CVESTREAM_LLM__API_KEY` / `CVESTREAM_LLM__API_KEY_FILE`, `CVESTREAM_LLM__TIMEOUT`, `CVESTREAM_LLM__MAX_CALLS_PER_RUN`, `CVESTREAM_LLM__SUMMARY`, `CVESTREAM_LLM__CLASSIFY`.
+
+**Data egress.** Advisory descriptions (the shown text, cut to 8,000 characters) are sent to the configured provider. Nothing else leaves the daemon: no endpoint names, no product entries, no tokens, no feed paths.
+
+**Self-hosted providers.** Any OpenAI-compatible `/chat/completions` endpoint works (Ollama, vLLM, …). Use `http://localhost:11434/v1` for a local Ollama; use HTTPS beyond localhost. `base_url` must not carry user info, a query or a fragment.
+
+**Per-product override.** `products[].summary` (`off` | `on_overflow` | `always`, default `null` = inherit `llm.summary`) in `endpoints.yaml` overrides the global mode for items matching that entry. Quote `"off"`: YAML reads unquoted `off` as `false` and the validator refuses it with a hint.
+
+**Fail-open and bounded.** Any provider failure (timeout, 4xx/5xx, 429 after retries, malformed response, content-rule rejection) gives no enrichment and the item publishes as without the LLM. One completion takes at most `llm.timeout`; the whole phase at most 5 minutes; a shutdown ends it at once. Verdicts are cached in `llm_verdict` and reused — a rejected answer is not asked again.
