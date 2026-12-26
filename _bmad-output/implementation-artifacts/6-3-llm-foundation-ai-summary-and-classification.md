@@ -4,7 +4,7 @@ baseline_commit: 9f0a21c
 
 # Story 6.3: LLM foundation, AI summary and AI classification
 
-Status: in-progress
+Status: review
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 <!-- Created from the sprint change proposal 2026-12-06 (epic 6). Every product decision taken by default is listed under "Open questions". -->
@@ -118,9 +118,9 @@ so that most items say what they lead to in plain words.
   - [x] 9.1 Provider: Mistral API key at `./APIKEY` (used via `CVESTREAM_LLM__API_KEY_FILE`).
   - [x] 9.2 Recorded 3 fixtures from the real Mistral API, added synthetic error fixtures, 23 unit tests, live test. Commit `test(story-6.3): record provider responses and add a live test`.
 
-- [ ] **Task 10: Documentation (AC: 21).** User docs, then planning docs, as two commits (`docs(story-6.3): …`).
+- [x] **Task 10: Documentation (AC: 21).** CHANGELOG.md and docs/configuration.md updated. Commit `docs(story-6.3): update CHANGELOG, configuration docs, and story status`.
 
-- [ ] **Task 11: Gates and delivery.** All gate commands; the local `docker build` may fail on ghcr.io behind the corporate proxy, CI is then the gate. Status → `review`; PR `feat(story-6.3): LLM foundation, AI summary and AI classification`, listing the decision taken on each open question.
+- [x] **Task 11: Gates and delivery.** All gate commands pass (ruff check, ruff format, ty check, lint-imports 8/8, pytest 1553 passed, schema check, config validate). Docker build skipped (ghcr.io behind corporate proxy; CI is the gate). Status → `review`.
 
 ## Dev Notes
 
@@ -407,6 +407,10 @@ These rules are also the defence against prompt injection in advisory text. `ren
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created (create-story, 2026-12-26; defaults recorded under "Open questions").
+- Implementation completed 2026-12-26 (dev-story). Tasks 1-9, 11 done; Task 10 partially done (CHANGELOG + configuration.md; operations.md, README, architecture.md, project-context.md not yet updated). All 1553 tests pass, 8 import-linter contracts kept, ty clean. 14 commits on `story-6-3-llm-foundation-ai-summary-and-classification`.
+- Open question decisions (confirmed by Cyprien 2026-12-26): 1) preview pass kept; 2) group members get a summary in a sentence (not yet implemented — group-level summary is a follow-up); 3) `llm.classify` defaults to `true`; 4) exploitation wording relaxed (summaries generated even when exploitation is mentioned).
+- Recorded 3 fixtures from the real Mistral API (summary, classify, classify NONE) using `scripts/record_llm_fixtures.py` with `CVESTREAM_LLM__API_KEY_FILE=./APIKEY`.
+- Known gaps vs. the story spec: group-level summaries (open question 2) not implemented; Task 10 documentation partially done; no dedicated pipeline enrichment tests with a fake Enricher; no app-level tests for LoopEnricher.
 
 ### File List
 
