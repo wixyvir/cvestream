@@ -171,9 +171,31 @@ publication = Table(
     Column("products_json", JSON, nullable=False),
     Column("labels_json", JSON, nullable=False),
     Column("published_at", UTCDateTime, nullable=False),
+    # LLM verdict references (story 6.3); NULL = not used.
+    Column("summary_verdict_id", ForeignKey("llm_verdict.id"), nullable=True),
+    Column("impact_verdict_id", ForeignKey("llm_verdict.id"), nullable=True),
     UniqueConstraint("guid"),
     Index(None, "endpoint_id", "vulnerability_id"),
     Index(None, "endpoint_id", "published_at"),
+)
+
+llm_verdict = Table(
+    "llm_verdict",
+    metadata,
+    Column("id", Integer, primary_key=True),
+    # `classify` or `summary`.
+    Column("task", Text, nullable=False),
+    Column("vulnerability_id", ForeignKey("vulnerability.id"), nullable=False),
+    # SHA-256 hex of the shown description (the input text).
+    Column("input_hash", Text, nullable=False),
+    Column("prompt_version", Integer, nullable=False),
+    Column("model", Text, nullable=False),
+    # The accepted value; NULL for classify "NONE"; rejected text cut to 1000.
+    Column("output", Text, nullable=True),
+    Column("is_accepted", Boolean, nullable=False),
+    Column("created_at", UTCDateTime, nullable=False),
+    # No unique constraint: two merged vulnerabilities can hold the same key.
+    Index(None, "vulnerability_id"),
 )
 
 source_cursor = Table(

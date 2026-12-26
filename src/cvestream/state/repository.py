@@ -15,6 +15,7 @@ from sqlalchemy import Connection, Table, delete, func, insert, select, update
 from sqlalchemy.dialects import postgresql, sqlite
 
 from cvestream.domain.classification import Classification, ImpactCode, ImpactSource
+from cvestream.domain.enrichment import LlmTask, StoredVerdict
 from cvestream.domain.matcher import PassThrough
 from cvestream.domain.model import SourceRecord
 from cvestream.domain.publication import PastPublication, PublicationDecision
@@ -83,6 +84,15 @@ class StoredRecord:
 
 
 @dataclass(frozen=True, slots=True)
+class StoredSummary:
+    """An accepted AI summary referenced by a publication (story 6.3)."""
+
+    text: str
+    model: str
+    prompt_version: int
+
+
+@dataclass(frozen=True, slots=True)
 class StoredPublication:
     """One publication row: what was decided, as recorded at decision time."""
 
@@ -101,6 +111,11 @@ class StoredPublication:
     group_guid: str | None
     # The impact code (story 6.2); `None` on rows older than the impact columns.
     impact: Classification | None
+    # The accepted AI summary (story 6.3); `None` when not used.
+    summary: StoredSummary | None = None
+    # Verdict row IDs (story 6.3); `None` when not used.
+    summary_verdict_id: int | None = None
+    impact_verdict_id: int | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -165,10 +180,15 @@ class Repository:
         return int(primary_key[0])
 
     def merge_vulnerabilities(self, survivor: int, absorbed: Iterable[int]) -> None:
-        """Re-point aliases, source records and publications, then delete."""
+        """Re-point aliases, source records, publications and verdicts, then delete."""
         ids = sorted(set(absorbed) - {survivor})
         for chunk in _chunks(ids):
-            for table in (schema.alias, schema.source_record, schema.publication):
+            for table in (
+                schema.alias,
+                schema.source_record,
+                schema.publication,
+                schema.llm_verdict,
+            ):
                 self._connection.execute(
                     update(table)
                     .where(table.c.vulnerability_id.in_(chunk))
@@ -366,6 +386,8 @@ class Repository:
         published_at: datetime,
         *,
         group_guid: str | None = None,
+        summary_verdict_id: int | None = None,
+        impact_verdict_id: int | None = None,
     ) -> None:
         self._connection.execute(
             insert(schema.publication).values(
@@ -388,8 +410,120 @@ class Repository:
                 products_json=list(decision.products),
                 labels_json=sorted(label.value for label in decision.labels),
                 published_at=published_at,
+                summary_verdict_id=summary_verdict_id,
+                impact_verdict_id=impact_verdict_id,
             )
         )
+
+    # llm_verdict (story 6.3)
+
+    def find_verdict(
+        self,
+        vulnerability_id: int,
+        task: LlmTask,
+        input_hash: str,
+    ) -> StoredVerdict | None:
+        """The stored verdict for (task, vulnerability, input hash).
+
+        Lookup order (story 6.3 AC 14):
+        1. a verdict referenced by a publication of this vulnerability with
+           this input hash, whatever its model or prompt version;
+        2. the exact key (same prompt version and model), lowest `id` wins.
+        """
+        # 1. Referenced by a publication (frozen once published).
+        row = self._connection.execute(
+            select(
+                schema.llm_verdict.c.id,
+                schema.llm_verdict.c.task,
+                schema.llm_verdict.c.input_hash,
+                schema.llm_verdict.c.prompt_version,
+                schema.llm_verdict.c.model,
+                schema.llm_verdict.c.output,
+                schema.llm_verdict.c.is_accepted,
+            )
+            .select_from(schema.publication)
+            .join(
+                schema.llm_verdict,
+                (schema.publication.c.summary_verdict_id == schema.llm_verdict.c.id)
+                | (schema.publication.c.impact_verdict_id == schema.llm_verdict.c.id),
+            )
+            .where(
+                schema.publication.c.vulnerability_id == vulnerability_id,
+                schema.llm_verdict.c.task == task.value,
+                schema.llm_verdict.c.input_hash == input_hash,
+            )
+            .order_by(schema.llm_verdict.c.id)
+            .limit(1)
+        ).first()
+        if row is not None:
+            return StoredVerdict(
+                id=row.id,
+                task=LlmTask(row.task),
+                input_hash=row.input_hash,
+                prompt_version=row.prompt_version,
+                model=row.model,
+                output=row.output,
+                is_accepted=row.is_accepted,
+            )
+        # 2. Exact key match, lowest id wins.
+        row = self._connection.execute(
+            select(
+                schema.llm_verdict.c.id,
+                schema.llm_verdict.c.task,
+                schema.llm_verdict.c.input_hash,
+                schema.llm_verdict.c.prompt_version,
+                schema.llm_verdict.c.model,
+                schema.llm_verdict.c.output,
+                schema.llm_verdict.c.is_accepted,
+            )
+            .where(
+                schema.llm_verdict.c.vulnerability_id == vulnerability_id,
+                schema.llm_verdict.c.task == task.value,
+                schema.llm_verdict.c.input_hash == input_hash,
+            )
+            .order_by(schema.llm_verdict.c.id)
+            .limit(1)
+        ).first()
+        if row is None:
+            return None
+        return StoredVerdict(
+            id=row.id,
+            task=LlmTask(row.task),
+            input_hash=row.input_hash,
+            prompt_version=row.prompt_version,
+            model=row.model,
+            output=row.output,
+            is_accepted=row.is_accepted,
+        )
+
+    def add_verdict(
+        self,
+        vulnerability_id: int,
+        task: LlmTask,
+        input_hash: str,
+        prompt_version: int,
+        model: str,
+        output: str | None,
+        is_accepted: bool,
+        now: datetime,
+    ) -> int:
+        """Store a verdict row; returns its id."""
+        result = self._connection.execute(
+            insert(schema.llm_verdict).values(
+                task=task.value,
+                vulnerability_id=vulnerability_id,
+                input_hash=input_hash,
+                prompt_version=prompt_version,
+                model=model,
+                output=output[:1000] if output is not None else None,
+                is_accepted=is_accepted,
+                created_at=now,
+            )
+        )
+        primary_key = result.inserted_primary_key
+        if primary_key is None:
+            raise StateError("insert did not return a primary key")
+        return int(primary_key[0])
 
     # feeds
 
@@ -416,6 +550,16 @@ class Repository:
                     schema.publication.c.products_json,
                     schema.publication.c.labels_json,
                     schema.publication.c.published_at,
+                    schema.publication.c.summary_verdict_id,
+                    schema.publication.c.impact_verdict_id,
+                    schema.llm_verdict.c.output.label("summary_output"),
+                    schema.llm_verdict.c.model.label("summary_model"),
+                    schema.llm_verdict.c.prompt_version.label("summary_prompt_version"),
+                )
+                .select_from(schema.publication)
+                .outerjoin(
+                    schema.llm_verdict,
+                    schema.publication.c.summary_verdict_id == schema.llm_verdict.c.id,
                 )
                 .where(
                     schema.publication.c.endpoint_id.in_(chunk),
@@ -427,6 +571,16 @@ class Repository:
                 )
             )
             for row in rows:
+                summary: StoredSummary | None = None
+                if (
+                    row.summary_verdict_id is not None
+                    and row.summary_output is not None
+                ):
+                    summary = StoredSummary(
+                        text=row.summary_output,
+                        model=row.summary_model,
+                        prompt_version=row.summary_prompt_version,
+                    )
                 found.setdefault(row.endpoint_id, []).append(
                     StoredPublication(
                         vulnerability_id=row.vulnerability_id,
@@ -443,6 +597,9 @@ class Repository:
                         impact=_impact_of(
                             row.impact_code, row.impact_source, row.impact_evidence
                         ),
+                        summary=summary,
+                        summary_verdict_id=row.summary_verdict_id,
+                        impact_verdict_id=row.impact_verdict_id,
                     )
                 )
         return found
