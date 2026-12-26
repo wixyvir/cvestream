@@ -144,6 +144,39 @@ def test_name_matching_is_separator_and_case_insensitive(title: str) -> None:
     )
 
 
+@pytest.mark.parametrize(
+    ("title", "expected"),
+    [
+        (
+            "Denial-of-Service/Remote Code Execution Vulnerability",
+            Classification(
+                ImpactCode.RCE, ImpactSource.KEV_NAME, "remote code execution"
+            ),
+        ),
+        (
+            "Foo (Remote Code Execution)",
+            Classification(
+                ImpactCode.RCE, ImpactSource.KEV_NAME, "remote code execution"
+            ),
+        ),
+        (
+            "Remote Code Execution, patched in 2.0",
+            Classification(
+                ImpactCode.RCE, ImpactSource.KEV_NAME, "remote code execution"
+            ),
+        ),
+        (
+            "Denial\N{EN DASH}of\N{EN DASH}Service in Foo",
+            Classification(ImpactCode.DOS, ImpactSource.KEV_NAME, "denial of service"),
+        ),
+    ],
+)
+def test_name_matching_ignores_punctuation_next_to_a_phrase(
+    title: str, expected: Classification
+) -> None:
+    assert classify(_vulnerability(titles=(title,))) == expected
+
+
 def test_no_kev_data_gives_no_code() -> None:
     assert classify(_vulnerability()) is NO_CODE
     ambiguous = _vulnerability(cwes=(("CWE-787",),), titles=("Heap overflow",))

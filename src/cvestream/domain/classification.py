@@ -73,8 +73,9 @@ CWE_CODES: dict[str, ImpactCode] = {
     "CWE-1333": ImpactCode.DOS,
 }
 
-# Closed table of unambiguous phrases, matched whole-word and
-# separator-insensitive ("Denial-of-Service" matches).
+# Closed table of unambiguous phrases, matched whole-word: any run of
+# characters that are not ASCII letters or digits reads as one space, so
+# "Denial-of-Service", its en-dash variant and "(denial of service)" match.
 NAME_PHRASES: dict[str, ImpactCode] = {
     "remote code execution": ImpactCode.RCE,
     "arbitrary code execution": ImpactCode.RCE,
@@ -89,7 +90,7 @@ NAME_PHRASES: dict[str, ImpactCode] = {
     "denial of service": ImpactCode.DOS,
 }
 
-_SEPARATORS = re.compile(r"[\s_-]+")
+_NON_ALNUM = re.compile(r"[^0-9a-z]+")
 _KEV = KevCatalog.CISA_KEV.value
 
 
@@ -133,7 +134,7 @@ def _kev_name_candidates(
     for sourced in vulnerability.titles:
         if sourced.source != _KEV:
             continue
-        normalized = f" {_SEPARATORS.sub(' ', sourced.value).strip().casefold()} "
+        normalized = f" {_NON_ALNUM.sub(' ', sourced.value.casefold()).strip()} "
         for phrase, code in NAME_PHRASES.items():
             if f" {phrase} " in normalized:
                 candidates.append((code, phrase, ImpactSource.KEV_NAME))
