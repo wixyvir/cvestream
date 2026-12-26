@@ -4,7 +4,7 @@ baseline_commit: 9f0a21c
 
 # Story 6.3: LLM foundation, AI summary and AI classification
 
-Status: review
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 <!-- Created from the sprint change proposal 2026-12-06 (epic 6). Every product decision taken by default is listed under "Open questions". -->
@@ -438,6 +438,7 @@ These rules are also the defence against prompt injection in advisory text. `ren
 - Recorded 3 fixtures from the real Mistral API (summary, classify, classify NONE) using `scripts/record_llm_fixtures.py` with `CVESTREAM_LLM__API_KEY_FILE=./APIKEY`.
 - Known gaps vs. the story spec at review time: group-level summaries (open question 2, split to story 6.5); Task 10 documentation partially done; no dedicated pipeline enrichment tests with a fake Enricher; no app-level tests for LoopEnricher.
 - Code review (PR wixyvir/cvestream#68, findings in the Review Findings section): all 21 patch findings applied and the decision resolved (base_url validated only when enabled) in the review-fix commits; the missing tests were added (51 new tests, 1604 passing).
+- Marked done 2026-12-27: review fixes applied and gated (1615 tests), a strict-mode bug found in use (products[].summary never validated from YAML) fixed, an endpoint-level `summary` setting added (resolution: entry > endpoint > global), and the runtime configured locally with Mistral 5 Nano (`mistral-5-nano`, public preview) for the bi-platform endpoint — gitignored settings.yaml/endpoints.yaml, key via CVESTREAM_LLM__API_KEY_FILE=./APIKEY.
 
 ### File List
 
