@@ -4,7 +4,7 @@ baseline_commit: 9f0a21c
 
 # Story 6.3: LLM foundation, AI summary and AI classification
 
-Status: ready-for-dev
+Status: in-progress
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 <!-- Created from the sprint change proposal 2026-12-06 (epic 6). Every product decision taken by default is listed under "Open questions". -->
@@ -80,27 +80,27 @@ so that most items say what they lead to in plain words.
 
 ## Tasks / Subtasks
 
-- [ ] **Task 1: Branch.** From up-to-date `main`: `story-6-3-llm-foundation-ai-summary-and-classification`. Confirm the open questions with Cyprien first, 1 to 4 above all.
+- [x] **Task 1: Branch.** From up-to-date `main`: `story-6-3-llm-foundation-ai-summary-and-classification`. Confirm the open questions with Cyprien first, 1 to 4 above all.
 
-- [ ] **Task 2: HTTP POST (AC: 3, 4)**
-  - [ ] 2.1 `HttpClient.post_json()` in `src/cvestream/http.py`, sharing the retry loop with `get()`.
-  - [ ] 2.2 Tests in `tests/unit/test_http.py`. Commit `feat(story-6.3): add a JSON POST to the HTTP client`.
+- [x] **Task 2: HTTP POST (AC: 3, 4)**
+  - [x] 2.1 `HttpClient.post_json()` in `src/cvestream/http.py`, sharing the retry loop with `get()`.
+  - [x] 2.2 Tests in `tests/unit/test_http.py`. Commit `feat(story-6.3): add a JSON POST to the HTTP client`.
 
-- [ ] **Task 3: Settings and contract (AC: 2, 10, 16)**
-  - [ ] 3.1 `LlmSettings` in `settings.py`; `api_key` added to the redaction in `log.py`.
-  - [ ] 3.2 `SummaryMode` and `ProductEntry.summary` in `domain/endpoint.py`; `ProductEntryConfig.summary` in `config/models.py`; regenerate `schemas/config-v1.json` and edit `endpoints.example.yaml` in the same commit.
-  - [ ] 3.3 Tests. Commits `feat(story-6.3): add the llm settings` and `feat(story-6.3): let a product entry choose its summary mode`.
+- [x] **Task 3: Settings and contract (AC: 2, 10, 16)**
+  - [x] 3.1 `LlmSettings` in `settings.py`; `api_key` added to the redaction in `log.py`.
+  - [x] 3.2 `SummaryMode` and `ProductEntry.summary` in `domain/endpoint.py`; `ProductEntryConfig.summary` in `config/models.py`; regenerate `schemas/config-v1.json` and edit `endpoints.example.yaml` in the same commit.
+  - [x] 3.3 Tests. Commits `feat(story-6.3): add the llm settings` and `feat(story-6.3): let a product entry choose its summary mode`.
 
-- [ ] **Task 4: Domain and `cvestream.llm` (AC: 3, 4, 9, 12, 15)**
-  - [ ] 4.1 `domain/enrichment.py` (value types, input hash).
-  - [ ] 4.2 `llm/__init__.py`, `llm/client.py`, `llm/tasks.py`.
-  - [ ] 4.3 import-linter contracts in `pyproject.toml`.
-  - [ ] 4.4 Tests. Commit `feat(story-6.3): add the LLM client and its tasks`.
+- [x] **Task 4: Domain and `cvestream.llm` (AC: 3, 4, 9, 12, 15)**
+  - [x] 4.1 `domain/enrichment.py` (value types, input hash).
+  - [x] 4.2 `llm/__init__.py`, `llm/client.py`, `llm/tasks.py`.
+  - [x] 4.3 import-linter contracts in `pyproject.toml`.
+  - [x] 4.4 Tests. Commit `feat(story-6.3): add the LLM client and its tasks`.
 
-- [ ] **Task 5: State (AC: 7, 14, 18, 19)**
-  - [ ] 5.1 `llm_verdict` and two `publication` columns in `schema.py`; revision `0006`.
-  - [ ] 5.2 Repository methods, `merge_vulnerabilities()`, `State.preview()`.
-  - [ ] 5.3 Tests; head revision `0005` → `0006` in `tests/unit/state/test_db.py` and `tests/unit/cli/test_db.py`. Commit `feat(story-6.3): store LLM verdicts`.
+- [x] **Task 5: State (AC: 7, 14, 18, 19)**
+  - [x] 5.1 `llm_verdict` and two `publication` columns in `schema.py`; revision `0006`.
+  - [x] 5.2 Repository methods, `merge_vulnerabilities()`, `State.preview()`.
+  - [x] 5.3 Tests; head revision `0005` → `0006` in `tests/unit/state/test_db.py` and `tests/unit/cli/test_db.py`. Commit `feat(story-6.3): store LLM verdicts`.
 
 - [ ] **Task 6: Pipeline (AC: 1, 5, 7, 8, 10, 11, 14, 15)**
   - [ ] 6.1 `pipeline/enrich.py`: the port, the policy, the request builder and the resolver.
@@ -369,12 +369,12 @@ These rules are also the defence against prompt injection in advisory text. `ren
 - **vLLM:** `json_schema` is documented; `json_object` was not found on the page read. Not tested.
 - Nothing was tested against a live API. Installed: httpx 0.28.1, pydantic 2.14.3, SQLAlchemy 2.1.8, Alembic 1.20.1, respx 0.23.1.
 
-### Open questions (defaults in the story, to confirm before dev)
+### Open questions (decided 2026-12-26 with Cyprien)
 
-1. **Preview pass.** With the LLM on, planning runs twice per cycle, the first time rolled back. It amends the "exactly one transaction per run" wording (still one commit). Alternative: decide in one transaction and enrich in the next cycle, which delays items and is refused by FR-32.
-2. **Group members are not enriched.** Their body shows neither a description nor a code, so a call would buy nothing visible. The epic's "when it is decided" reads wider for `classify`. Alternative: classify members too, at the cost of the budget during bursts.
-3. **`llm.classify` defaults to `true`** once the LLM is enabled; the epic gives no default. Alternative: `false`, a second opt-in.
-4. **Exploitation wording is strict:** any form of "exploit" rejects the summary, even "an attacker can exploit". Safer, but it costs some summaries. Watch `llm.rejected` after enabling. Alternative: reject only claims ("exploited in the wild", "actively exploited").
+1. **Preview pass.** DECIDED: keep the preview pass. With the LLM on, planning runs twice per cycle, the first time rolled back. It amends the "exactly one transaction per run" wording (still one commit).
+2. **Group members get a summary.** DECIDED: add a summary for all members in a sentence. Group items receive one AI summary covering all members, replacing the story default of no enrichment for group members.
+3. **`llm.classify` defaults to `true`** once the LLM is enabled. DECIDED: confirmed, classify is on by default when the LLM is enabled.
+4. **Exploitation wording is relaxed.** DECIDED: if summary is enabled, make a summary even if exploitation is mentioned. The strict "any form of exploit rejects" rule is dropped; summaries are generated regardless of exploitation wording.
 5. **Rejected answers are cached,** so a bad answer is not paid for twice; a prompt version bump asks again. Failures are not cached.
 6. **On shutdown, items publish without enrichment** and stay so. Alternative: roll the run back and refetch at the next start.
 7. **Limits:** 30 s per completion, 50 calls per run, 4 at a time, 5 minutes per phase. Only the first two are settings.
