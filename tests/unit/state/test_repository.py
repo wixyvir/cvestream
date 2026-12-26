@@ -517,7 +517,7 @@ def test_publications_since_round_trips_the_impact(state: State) -> None:
                 published_at=NOW,
             )
         )
-        # a kev_name row without evidence
+        # a kev_name row, its evidence the canonical phrase
         repo.add_publication(
             four,
             replace(
@@ -538,6 +538,48 @@ def test_publications_since_round_trips_the_impact(state: State) -> None:
     assert stored["g-null"].impact is None
     assert stored["g-kev-name"].impact == Classification(
         ImpactCode.PRIVESC, ImpactSource.KEV_NAME, "privilege escalation"
+    )
+
+
+def test_a_later_decision_keeps_the_earlier_row_impact(state: State) -> None:
+    # AC 4 at state level (the domain test compares decisions in memory): a
+    # `new` row, then a `kev` row of the same vulnerability classified again
+    # on its own row; the earlier row's impact_* columns are unchanged.
+    with state.transaction() as repo:
+        vulnerability_id = _vulnerability(repo)
+        repo.add_publication(
+            vulnerability_id,
+            replace(
+                _decision("g-new"),
+                impact=Classification(ImpactCode.RCE, ImpactSource.KEV_CWE, "CWE-94"),
+            ),
+            NOW,
+        )
+        repo.add_publication(
+            vulnerability_id,
+            replace(
+                _decision("g-kev"),
+                kind="kev",
+                impact=Classification(
+                    ImpactCode.AUTH_BYPASS, ImpactSource.KEV_CWE, "CWE-287"
+                ),
+            ),
+            NOW + timedelta(hours=1),
+        )
+        rows = repo._connection.execute(
+            select(schema.publication).order_by(schema.publication.c.published_at)
+        ).all()
+    assert [row.guid for row in rows] == ["g-new", "g-kev"]
+    first, second = rows
+    assert (first.impact_code, first.impact_source, first.impact_evidence) == (
+        "RCE",
+        "kev_cwe",
+        "CWE-94",
+    )
+    assert (second.impact_code, second.impact_source, second.impact_evidence) == (
+        "AUTH-BYPASS",
+        "kev_cwe",
+        "CWE-287",
     )
 
 
