@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 import respx
+from structlog.testing import capture_logs
 
 from cvestream.domain.enrichment import LlmTask
 from cvestream.http import HttpClient
@@ -40,36 +41,51 @@ def test_validate_summary_accepts_recorded_fixture() -> None:
 def test_validate_summary_rejects_version_numbers() -> None:
     answer = validate_summary('{"summary": "Affects version 8.5 and later"}')
     assert not answer.is_accepted
+    assert answer.rule == "version-like"
+    # The rejected text is kept for the audit trail (story 6.3, AC 7).
+    assert answer.output == "Affects version 8.5 and later"
 
 
 def test_validate_summary_rejects_cve_ids() -> None:
     answer = validate_summary('{"summary": "See CVE-2024-12345 for details"}')
     assert not answer.is_accepted
+    assert answer.rule == "identifier"
 
 
 def test_validate_summary_rejects_urls() -> None:
     answer = validate_summary('{"summary": "See https://example.com for info"}')
     assert not answer.is_accepted
+    assert answer.rule == "url"
 
 
 def test_validate_summary_rejects_too_long() -> None:
     answer = validate_summary('{"summary": "' + "x" * 221 + '"}')
     assert not answer.is_accepted
+    assert answer.rule == "length"
 
 
 def test_validate_summary_rejects_empty() -> None:
     answer = validate_summary('{"summary": ""}')
     assert not answer.is_accepted
+    assert answer.rule == "length"
 
 
-def test_validate_summary_rejects_wrong_shape() -> None:
-    answer = validate_summary('{"text": "hello"}')
-    assert not answer.is_accepted
+def test_validate_summary_wrong_shape_is_a_failure() -> None:
+    # Malformed output is a failure (AC 4), not a cached rejection.
+    with pytest.raises(LlmResponseError):
+        validate_summary('{"text": "hello"}')
 
 
-def test_validate_summary_rejects_invalid_json() -> None:
-    answer = validate_summary("not json")
-    assert not answer.is_accepted
+def test_validate_summary_invalid_json_is_a_failure() -> None:
+    with pytest.raises(LlmResponseError):
+        validate_summary("not json")
+
+
+def test_validate_summary_lone_surrogate_is_a_failure() -> None:
+    # Valid JSON, but SQLite cannot encode a lone surrogate: storing it
+    # would roll back the whole run. A failure, nothing stored (AC 4).
+    with pytest.raises(LlmResponseError):
+        validate_summary('{"summary": "Attackers can run code \ud800."}')
 
 
 def test_validate_classify_accepts_recorded_fixture() -> None:
@@ -91,20 +107,42 @@ def test_validate_classify_accepts_none() -> None:
 def test_validate_classify_rejects_unknown_code() -> None:
     answer = validate_classify('{"code": "UNKNOWN"}')
     assert not answer.is_accepted
+    assert answer.rule == "unknown_code"
+    assert answer.output == "UNKNOWN"  # rejected text kept (AC 7)
 
 
-def test_validate_classify_rejects_wrong_shape() -> None:
-    answer = validate_classify('{"impact": "RCE"}')
-    assert not answer.is_accepted
+def test_validate_classify_wrong_shape_is_a_failure() -> None:
+    with pytest.raises(LlmResponseError):
+        validate_classify('{"impact": "RCE"}')
+
+
+def test_validate_classify_invalid_json_is_a_failure() -> None:
+    with pytest.raises(LlmResponseError):
+        validate_classify("not json")
+
+
+def test_validate_classify_lone_surrogate_is_a_failure() -> None:
+    with pytest.raises(LlmResponseError):
+        validate_classify('{"code": "R\ud800CE"}')
 
 
 def test_prompt_sha256_is_stable() -> None:
-    # Pin the prompt hashes: editing a prompt without bumping the version
-    # must fail this test.
+    # Pin the prompt hashes next to their versions: editing a prompt
+    # without bumping the version must fail this test.
+    expected = {
+        LlmTask.CLASSIFY: (
+            1,
+            "189c75afe2b24b8e7dc452aed7a7dcfcc4a2d9dfae677761a97897a5bebefd5e",
+        ),
+        LlmTask.SUMMARY: (
+            1,
+            "c3853ca23507128cfc309aafbfedef9043951aeee8d87fd0d193693902a5f3fb",
+        ),
+    }
     for task in LlmTask:
-        h = prompt_sha256(task)
-        assert len(h) == 64
-        assert all(c in "0123456789abcdef" for c in h)
+        version, digest = expected[task]
+        assert TASKS[task].prompt_version == version
+        assert prompt_sha256(task) == digest
 
 
 # --- LLM client ---------------------------------------------------------------
@@ -255,3 +293,27 @@ async def test_client_input_cut_to_max_chars(respx_mock: respx.MockRouter) -> No
     body = json.loads(request.read())
     user_content = body["messages"][1]["content"]
     assert len(user_content) <= 8000
+
+
+@pytest.mark.anyio
+async def test_the_key_the_prompt_and_the_answer_are_never_logged(
+    respx_mock: respx.MockRouter,
+) -> None:
+    # AC 3: neither the key, the prompt nor the answer is ever logged,
+    # including on the retry path.
+    respx_mock.post(COMPLETIONS_URL).respond(
+        500, content=_load_fixture("synthetic_500.json")
+    )
+    key = "super-secret-key"
+    with capture_logs() as logs:
+        async with HttpClient() as http:
+            client = LlmClient(http, base_url=BASE_URL, model="m", api_key=key)
+            spec = TASKS[LlmTask.SUMMARY]
+            with pytest.raises(LlmTransportError):
+                await client.complete(
+                    LlmTask.SUMMARY, spec.system_prompt, "user text marker"
+                )
+    logged = str(logs)
+    assert key not in logged
+    assert "summarise vulnerability" not in logged  # the system prompt
+    assert "user text marker" not in logged

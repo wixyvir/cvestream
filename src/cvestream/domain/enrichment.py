@@ -35,13 +35,16 @@ class EnrichmentRequest:
 class Answer:
     """The result of one completion.
 
-    `output` is the accepted value; `None` with `is_accepted=True` is the
-    classify "NONE" (no code). `is_accepted=False` means the answer was
-    well-formed but broke a content rule: stored, not asked again.
+    `output` is the accepted value, or the rejected text when `is_accepted`
+    is false (stored for the audit trail, never applied). `None` with
+    `is_accepted=True` is the classify "NONE" (no code). `is_accepted=False`
+    means the answer was well-formed but broke a content rule: stored, not
+    asked again. `rule` names the content rule that rejected it.
     """
 
     output: str | None
     is_accepted: bool
+    rule: str | None = None
 
 
 @dataclass(frozen=True, slots=True)

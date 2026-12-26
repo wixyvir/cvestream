@@ -16,6 +16,7 @@ from dataclasses import dataclass
 
 from cvestream.domain.classification import ImpactCode
 from cvestream.domain.enrichment import Answer, LlmTask
+from cvestream.llm.client import LlmResponseError
 
 # --- summary (FR-33) ------------------------------------------------------------
 
@@ -46,23 +47,45 @@ _SUMMARY_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 
+def _encodable(text: str, task: LlmTask) -> None:
+    """Raise `LlmResponseError` when `text` cannot be stored or rendered.
+
+    A lone surrogate is valid JSON and passes every content rule, but SQLite
+    cannot encode it: storing it would raise `UnicodeEncodeError` and roll
+    back the whole run. Malformed output is a failure (AC 4), not a
+    rejection: nothing is stored and the next run asks again.
+    """
+    try:
+        text.encode("utf-8")
+    except UnicodeEncodeError as exc:
+        msg = f"llm {task.value}: text is not UTF-8 encodable"
+        raise LlmResponseError(msg) from exc
+
+
 def validate_summary(content: str) -> Answer:
-    """Validate a summary answer; returns an `Answer` (accepted or rejected)."""
+    """Validate a summary answer; returns an `Answer` (accepted or rejected).
+
+    Invalid JSON, a wrong shape or unencodable text raises `LlmResponseError`
+    (a failure: `llm.failed`, nothing stored, AC 4). A well-formed answer
+    that breaks a content rule is rejected: stored as not accepted, with the
+    rejected text and the rule name (AC 12).
+    """
     try:
         parsed = json.loads(content)
-    except json.JSONDecodeError:
-        return Answer(output=None, is_accepted=False)
+    except json.JSONDecodeError as exc:
+        raise LlmResponseError("llm summary: invalid JSON") from exc
     if not isinstance(parsed, dict) or set(parsed.keys()) != {"summary"}:
-        return Answer(output=None, is_accepted=False)
+        raise LlmResponseError("llm summary: wrong shape")
     text = parsed["summary"]
     if not isinstance(text, str):
-        return Answer(output=None, is_accepted=False)
+        raise LlmResponseError("llm summary: summary is not a string")
     collapsed = " ".join(text.split())
+    _encodable(collapsed, LlmTask.SUMMARY)
     if not (1 <= len(collapsed) <= _SUMMARY_MAX_CHARS):
-        return Answer(output=None, is_accepted=False)
-    for _rule, pattern in _SUMMARY_PATTERNS:
+        return Answer(output=collapsed, is_accepted=False, rule="length")
+    for rule, pattern in _SUMMARY_PATTERNS:
         if pattern.search(collapsed):
-            return Answer(output=None, is_accepted=False)
+            return Answer(output=collapsed, is_accepted=False, rule=rule)
     return Answer(output=collapsed, is_accepted=True)
 
 
@@ -95,23 +118,26 @@ def validate_classify(content: str) -> Answer:
     """Validate a classify answer; returns an `Answer`.
 
     "NONE" is a valid answer meaning no code: accepted with `output=None`.
-    Any other unknown value is rejected.
+    Any other unknown value is rejected, with the rejected text and the rule
+    name. Invalid JSON, a wrong shape or unencodable text raises
+    `LlmResponseError` (a failure, AC 4).
     """
     try:
         parsed = json.loads(content)
-    except json.JSONDecodeError:
-        return Answer(output=None, is_accepted=False)
+    except json.JSONDecodeError as exc:
+        raise LlmResponseError("llm classify: invalid JSON") from exc
     if not isinstance(parsed, dict) or set(parsed.keys()) != {"code"}:
-        return Answer(output=None, is_accepted=False)
+        raise LlmResponseError("llm classify: wrong shape")
     code = parsed["code"]
     if not isinstance(code, str):
-        return Answer(output=None, is_accepted=False)
+        raise LlmResponseError("llm classify: code is not a string")
+    _encodable(code, LlmTask.CLASSIFY)
     if code == "NONE":
         return Answer(output=None, is_accepted=True)
     try:
         ImpactCode(code)
     except ValueError:
-        return Answer(output=None, is_accepted=False)
+        return Answer(output=code, is_accepted=False, rule="unknown_code")
     return Answer(output=code, is_accepted=True)
 
 
