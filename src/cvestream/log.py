@@ -26,7 +26,12 @@ _LEVELS = {
 
 def _is_token_key(key: str) -> bool:
     lowered = key.lower()
-    return lowered == "token" or lowered.endswith("_token")
+    return (
+        lowered == "token"
+        or lowered.endswith("_token")
+        or lowered == "api_key"
+        or lowered.endswith("_api_key")
+    )
 
 
 def _redact_value(value: Any) -> Any:

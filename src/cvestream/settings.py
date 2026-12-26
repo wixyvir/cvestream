@@ -16,9 +16,17 @@ from datetime import timedelta
 from importlib.resources.abc import Traversable
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 import yaml
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    SecretStr,
+    field_validator,
+    model_validator,
+)
 from pydantic.fields import FieldInfo
 from pydantic_settings import (
     BaseSettings,
@@ -28,6 +36,7 @@ from pydantic_settings import (
     YamlConfigSettingsSource,
 )
 
+from cvestream.domain.endpoint import SummaryMode
 from cvestream.errors import CvestreamError
 
 ENV_PREFIX = "CVESTREAM_"
@@ -132,6 +141,63 @@ class RenderSettings(BaseModel):
     description_max_chars: int = Field(
         default=DEFAULT_DESCRIPTION_MAX_CHARS, ge=MIN_DESCRIPTION_MAX_CHARS
     )
+
+
+class LlmSettings(BaseModel):
+    """Optional LLM enrichment (story 6.3, FR-32). Off by default."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool = False
+    # Includes the version path: https://api.mistral.ai/v1, http://localhost:11434/v1
+    base_url: str | None = None
+    model: str | None = Field(default=None, min_length=1, max_length=200)
+    # Optional: Ollama needs none. SecretStr, settable via CVESTREAM_LLM__API_KEY_FILE.
+    api_key: SecretStr | None = None
+    # One completion, retries included.
+    timeout: timedelta = Field(
+        default=timedelta(seconds=30),
+        gt=timedelta(0),
+        le=timedelta(seconds=120),
+    )
+    max_calls_per_run: int = Field(default=50, ge=1, le=1000)
+    summary: SummaryMode = SummaryMode.ON_OVERFLOW
+    classify: bool = True
+
+    @model_validator(mode="after")
+    def _enabled_needs_url_and_model(self) -> LlmSettings:
+        if self.enabled:
+            if not self.base_url:
+                msg = "llm.base_url is required when llm.enabled is true"
+                raise ValueError(msg)
+            if not self.model:
+                msg = "llm.model is required when llm.enabled is true"
+                raise ValueError(msg)
+            # Validate base_url scheme and reject user info, query, fragment.
+            try:
+                parts = urlsplit(self.base_url)
+            except ValueError:
+                msg = f"llm.base_url is not a valid URL: {self.base_url!r}"
+                raise ValueError(msg) from None
+            if parts.scheme not in ("http", "https"):
+                msg = f"llm.base_url must be http(s), got {parts.scheme!r}"
+                raise ValueError(msg)
+            if parts.username or parts.password:
+                msg = "llm.base_url must not carry user info"
+                raise ValueError(msg)
+            if parts.query or parts.fragment:
+                msg = "llm.base_url must not carry a query or fragment"
+                raise ValueError(msg)
+        return self
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _quoted_summary(cls, value: object) -> object:
+        # PyYAML reads unquoted `off` as False.
+        if isinstance(value, bool):
+            msg = "must be a quoted string (YAML reads off as false)"
+            raise ValueError(msg)
+        return value
 
 
 class _EnvironSource(EnvSettingsSource):
@@ -281,6 +347,7 @@ class Settings(BaseSettings):
     state: StateSettings = Field(default_factory=StateSettings)
     http: HttpSettings = Field(default_factory=HttpSettings)
     render: RenderSettings = Field(default_factory=RenderSettings)
+    llm: LlmSettings = Field(default_factory=LlmSettings)
 
     @classmethod
     def settings_customise_sources(
