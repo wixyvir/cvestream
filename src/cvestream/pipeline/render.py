@@ -415,8 +415,9 @@ def _provenance_code_part(impact: Classification) -> str:
         return f"KEV {impact.evidence}"
     if impact.source is ImpactSource.KEV_NAME:
         return "KEV name"
-    if impact.source is ImpactSource.LLM:
-        return "AI"  # story 6.3
+    # `llm` (story 6.3) is never produced here and has no agreed format yet;
+    # it falls through to `none` and story 6.3 adds its own (model + prompt
+    # version).
     return "none"
 
 
