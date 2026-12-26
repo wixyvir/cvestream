@@ -114,9 +114,9 @@ so that most items say what they lead to in plain words.
 - [x] **Task 8: Rendering and counters (AC: 13, 14, 15, 17)**
   - [x] 8.1 `render.py`, `summary.py`, `RunResult`. Commit `feat(story-6.3): show AI summaries and codes, and count LLM calls`.
 
-- [ ] **Task 9: Recorded fixtures and live test (AC: 20)**
-  - [ ] 9.1 **Stop and ask Cyprien** for a provider: a Mistral key as a file path (`CVESTREAM_LLM__API_KEY_FILE`), or a local Ollama. Never ask for the key in the conversation. If none is available, leave this task open and say so in the PR; do not write a "recorded" response by hand.
-  - [ ] 9.2 Record, document in `tests/fixtures/README.md`, add `tests/contract/llm/test_llm.py`. Commit `test(story-6.3): record provider responses and add a live test`.
+- [x] **Task 9: Recorded fixtures and live test (AC: 20)**
+  - [x] 9.1 Provider: Mistral API key at `./APIKEY` (used via `CVESTREAM_LLM__API_KEY_FILE`).
+  - [x] 9.2 Recorded 3 fixtures from the real Mistral API, added synthetic error fixtures, 23 unit tests, live test. Commit `test(story-6.3): record provider responses and add a live test`.
 
 - [ ] **Task 10: Documentation (AC: 21).** User docs, then planning docs, as two commits (`docs(story-6.3): …`).
 
