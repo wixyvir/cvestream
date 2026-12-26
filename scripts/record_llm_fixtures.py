@@ -17,7 +17,7 @@ sys.path.insert(0, str(Path(__file__).parent.parent / "src"))
 
 from cvestream.domain.enrichment import LlmTask
 from cvestream.http import HttpClient
-from cvestream.llm.client import LlmClient
+from cvestream.llm.client import MAX_TOKENS, LlmClient
 from cvestream.llm.tasks import TASKS
 
 FIXTURES_DIR = Path(__file__).parent.parent / "tests" / "fixtures" / "llm"
@@ -60,7 +60,7 @@ async def record_fixture(
             ],
             # No "temperature": reasoning models reject an explicit one
             # (HTTP 400); see LlmClient.complete.
-            "max_tokens": 300,
+            "max_tokens": MAX_TOKENS,
             "response_format": {"type": "json_object"},
         }
         body = await client._http.post_json(

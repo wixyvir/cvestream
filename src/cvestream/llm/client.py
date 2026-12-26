@@ -19,6 +19,12 @@ log = structlog.get_logger()
 # The user message is the description only, cut to this many characters.
 # The input hash covers the full text, not the cut one.
 MAX_INPUT_CHARS = 8000
+# Completion budget. Reasoning models spend most of it on thinking tokens,
+# which count against the cap: mistral-5-nano needed ~540 of them on a real
+# advisory (checked live 2026-12-26) and emitted no answer under a 300 cap
+# (finish_reason=length). Non-reasoning models just finish earlier; the task
+# validators bound the answer length anyway.
+MAX_TOKENS = 2000
 # Response body limit: a completion answer is small.
 MAX_RESPONSE_BYTES = 1024 * 1024
 
@@ -109,7 +115,7 @@ class LlmClient:
             # ("temperature is controlled by reasoning_effort"). The provider
             # default applies; answers are cached and frozen once published,
             # so per-call determinism is not required.
-            "max_tokens": 300,
+            "max_tokens": MAX_TOKENS,
             "response_format": {"type": "json_object"},
         }
         try:

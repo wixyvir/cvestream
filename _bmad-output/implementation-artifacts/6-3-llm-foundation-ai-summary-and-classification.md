@@ -273,7 +273,7 @@ class Enrichment:               # None on run() and cycle() = LLM off
 
 ### LLM client and tasks
 
-**Request body:** `{"model", "messages": [system, user], "max_tokens": 300, "response_format": {"type": "json_object"}}` — no `temperature`: reasoning models (mistral-5-nano, checked live 2026-12-26) reject an explicit one with HTTP 400 ("temperature is controlled by reasoning_effort for this model; omit it or use 1.0"). The provider default applies; answers are cached and frozen once published, so per-call determinism is not required.
+**Request body:** `{"model", "messages": [system, user], "max_tokens": 2000, "response_format": {"type": "json_object"}}` — no `temperature`: reasoning models (mistral-5-nano, checked live 2026-12-26) reject an explicit one with HTTP 400 ("temperature is controlled by reasoning_effort for this model; omit it or use 1.0"). The provider default applies; answers are cached and frozen once published, so per-call determinism is not required. `max_tokens` is 2000, not 300: reasoning tokens count against the cap and mistral-5-nano spent a whole 300 budget thinking without emitting an answer (finish_reason=length, observed live 2026-12-26; ~540 reasoning tokens needed on a real advisory). Non-reasoning models just finish earlier; the task validators bound the answer length.
 
 - `json_object`, not `json_schema`: Mistral's pages disagree on the field name inside `json_schema` (`schema` in the curl example, `schema_definition` in the API reference). The prompt spells out the expected JSON, which Mistral recommends in this mode.
 - The user message is the description only, cut to 8,000 characters (the hash covers the full text). NFR-7: never send an endpoint name, product entry or token.

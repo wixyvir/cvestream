@@ -22,7 +22,8 @@ To re-record: `CVESTREAM_LLM__API_KEY_FILE=./APIKEY uv run python scripts/record
 fixtures above) and an array of parts with reasoning models such as
 `mistral-5-nano` (checked live 2026-12-26): thinking parts first, then the
 text parts, which the client concatenates. Reasoning models also reject an
-explicit `temperature` (HTTP 400), so the request omits it. The unit tests
+explicit `temperature` (HTTP 400), so the request omits it, and they spend
+most of the `max_tokens` budget (2000) on thinking tokens. The unit tests
 cover both content shapes with inline bodies.
 
 ## Synthetic (transport errors, cannot be recorded on demand)

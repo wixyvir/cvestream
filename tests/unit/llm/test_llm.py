@@ -168,6 +168,7 @@ async def test_client_sends_correct_request(respx_mock: respx.MockRouter) -> Non
     body = json.loads(request.read())
     assert body["model"] == "mistral-small-latest"
     assert "temperature" not in body  # reasoning models reject it (HTTP 400)
+    assert body["max_tokens"] == 2000  # room for reasoning tokens (see client)
     assert body["response_format"] == {"type": "json_object"}
     assert len(body["messages"]) == 2
     assert body["messages"][0]["role"] == "system"
