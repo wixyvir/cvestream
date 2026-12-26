@@ -38,7 +38,7 @@ from cvestream.sources.base import FetchResult
 from cvestream.sources.cisa_kev import CATALOG_URL, CisaKevAdapter
 from cvestream.state import schema
 from cvestream.state.db import State
-from cvestream.state.repository import Repository, StoredFeed
+from cvestream.state.repository import Repository, StoredFeed, StoredPublication
 from tests.conftest import FakeClock
 
 CVE = "CVE-2026-1001"
@@ -1383,6 +1383,12 @@ async def test_the_first_kev_fetch_with_cwes_re_stores_once_and_reposts_nothing(
     state: State, fake_clock: FakeClock, respx_mock: respx.MockRouter
 ) -> None:
     # AC 11: a state written without `cwes`, then the same catalogue with them.
+    # The clock sits six days after CVE-2023-3519's dateAdded (2023-07-19),
+    # the only fixture entry inside the 14-day decision window, and the
+    # endpoint matches it through its description ("NetScaler"): the first run
+    # really publishes, so the second run's zero decisions prove that decide()
+    # suppresses an already-published vulnerability, not that nothing matched.
+    fake_clock.set(datetime(2023, 7, 25, 12, 0, tzinfo=UTC))
     respx_mock.get(CATALOG_URL).respond(200, content=KEV_FIXTURE.read_bytes())
 
     async def no_sleep(_delay: float) -> None:
@@ -1392,10 +1398,18 @@ async def test_the_first_kev_fetch_with_cwes_re_stores_once_and_reposts_nothing(
         fetched = await CisaKevAdapter(http, fake_clock).fetch(None)
     assert all(r.cwes is not None for r in fetched.records)
     stripped = tuple(replace(r, cwes=None) for r in fetched.records)
-    snapshot = _snapshot(_endpoint())
-    kev_batch = lambda result: SourceBatch(  # noqa: E731
-        "cisa_kev", result
-    )
+    snapshot = _snapshot(_endpoint("team-netscaler", product="NetScaler"))
+
+    def kev_batch(result: FetchResult) -> SourceBatch:
+        return SourceBatch("cisa_kev", result)
+
+    def stored_publication() -> StoredPublication:
+        with state.transaction() as repo:
+            (stored,) = repo.publications_since(
+                ["team-netscaler"], datetime(2023, 7, 1, tzinfo=UTC)
+            )["team-netscaler"]
+        return stored
+
     first = run(
         state,
         snapshot,
@@ -1403,12 +1417,25 @@ async def test_the_first_kev_fetch_with_cwes_re_stores_once_and_reposts_nothing(
         fake_clock,
     )
     assert first.changed == 4
-    assert first.decisions == ()
+    # the matched entry is published, classified from its name (no CWEs yet)
+    assert _kinds(first) == [("team-netscaler", "new")]
+    assert first.decisions[0].impact == Classification(
+        ImpactCode.RCE, ImpactSource.KEV_NAME, "code injection"
+    )
+    guid = stored_publication().guid
     fake_clock.advance(timedelta(minutes=15))
     second = run(state, snapshot, [kev_batch(fetched)], fake_clock)
-    # every entry with CWEs is re-stored once, nothing is re-posted
+    # every entry with CWEs is re-stored once (all four vulnerabilities are
+    # touched and re-evaluated), and nothing is re-posted
     assert second.changed == 4
+    assert second.touched == 4
     assert second.decisions == ()
+    stored = stored_publication()
+    assert stored.guid == guid
+    # the classification decided at publication is frozen, not recomputed
+    assert stored.impact == Classification(
+        ImpactCode.RCE, ImpactSource.KEV_NAME, "code injection"
+    )
     fake_clock.advance(timedelta(minutes=15))
     third = run(state, snapshot, [kev_batch(fetched)], fake_clock)
     assert third.changed == 0
