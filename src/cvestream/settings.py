@@ -174,13 +174,18 @@ class LlmSettings(BaseModel):
                 msg = "llm.model is required when llm.enabled is true"
                 raise ValueError(msg)
             # Validate base_url scheme and reject user info, query, fragment.
+            # Never echo the value: it may carry a password.
             try:
                 parts = urlsplit(self.base_url)
+                hostname = parts.hostname
             except ValueError:
-                msg = f"llm.base_url is not a valid URL: {self.base_url!r}"
+                msg = "llm.base_url is not a valid URL"
                 raise ValueError(msg) from None
             if parts.scheme not in ("http", "https"):
                 msg = f"llm.base_url must be http(s), got {parts.scheme!r}"
+                raise ValueError(msg)
+            if not hostname:
+                msg = "llm.base_url must include a host"
                 raise ValueError(msg)
             if parts.username or parts.password:
                 msg = "llm.base_url must not carry user info"
