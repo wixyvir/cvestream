@@ -5,6 +5,12 @@ import pytest
 from sqlalchemy import insert, select
 from sqlalchemy.exc import IntegrityError
 
+from cvestream.domain.classification import (
+    NO_CODE,
+    Classification,
+    ImpactCode,
+    ImpactSource,
+)
 from cvestream.domain.matcher import PassThrough
 from cvestream.domain.model import Sourced, SourceRecord
 from cvestream.domain.publication import PublicationDecision
@@ -479,3 +485,147 @@ def test_publications_since_round_trips_the_group_guid(state: State) -> None:
     assert stored["g-grouped"].group_guid == group_guid
     assert stored["g-single"].group_guid is None
     assert stored["g-null"].group_guid is None
+
+
+def test_publications_since_round_trips_the_impact(state: State) -> None:
+    with state.transaction() as repo:
+        one = _vulnerability(repo)
+        two = _vulnerability(repo)
+        three = _vulnerability(repo)
+        four = _vulnerability(repo)
+        repo.add_publication(
+            one,
+            replace(
+                _decision("g-kev-cwe"),
+                impact=Classification(ImpactCode.RCE, ImpactSource.KEV_CWE, "CWE-94"),
+            ),
+            NOW,
+        )
+        repo.add_publication(two, _decision("g-none"), NOW)  # default: NO_CODE
+        # a row from before the columns existed: NULL
+        repo._connection.execute(
+            insert(schema.publication).values(
+                endpoint_id="e",
+                vulnerability_id=three,
+                kind="new",
+                guid="g-null",
+                primary_id="CVE-2026-1",
+                band="high",
+                is_known_exploited=False,
+                products_json=[],
+                labels_json=[],
+                published_at=NOW,
+            )
+        )
+        # a kev_name row, its evidence the canonical phrase
+        repo.add_publication(
+            four,
+            replace(
+                _decision("g-kev-name"),
+                impact=Classification(
+                    ImpactCode.PRIVESC, ImpactSource.KEV_NAME, "privilege escalation"
+                ),
+            ),
+            NOW,
+        )
+        stored = {
+            p.guid: p for ps in repo.publications_since(["e"], NOW).values() for p in ps
+        }
+    assert stored["g-kev-cwe"].impact == Classification(
+        ImpactCode.RCE, ImpactSource.KEV_CWE, "CWE-94"
+    )
+    assert stored["g-none"].impact == NO_CODE
+    assert stored["g-null"].impact is None
+    assert stored["g-kev-name"].impact == Classification(
+        ImpactCode.PRIVESC, ImpactSource.KEV_NAME, "privilege escalation"
+    )
+
+
+def test_a_later_decision_keeps_the_earlier_row_impact(state: State) -> None:
+    # AC 4 at state level (the domain test compares decisions in memory): a
+    # `new` row, then a `kev` row of the same vulnerability classified again
+    # on its own row; the earlier row's impact_* columns are unchanged.
+    with state.transaction() as repo:
+        vulnerability_id = _vulnerability(repo)
+        repo.add_publication(
+            vulnerability_id,
+            replace(
+                _decision("g-new"),
+                impact=Classification(ImpactCode.RCE, ImpactSource.KEV_CWE, "CWE-94"),
+            ),
+            NOW,
+        )
+        repo.add_publication(
+            vulnerability_id,
+            replace(
+                _decision("g-kev"),
+                kind="kev",
+                impact=Classification(
+                    ImpactCode.AUTH_BYPASS, ImpactSource.KEV_CWE, "CWE-287"
+                ),
+            ),
+            NOW + timedelta(hours=1),
+        )
+        rows = repo._connection.execute(
+            select(schema.publication).order_by(schema.publication.c.published_at)
+        ).all()
+    assert [row.guid for row in rows] == ["g-new", "g-kev"]
+    first, second = rows
+    assert (first.impact_code, first.impact_source, first.impact_evidence) == (
+        "RCE",
+        "kev_cwe",
+        "CWE-94",
+    )
+    assert (second.impact_code, second.impact_source, second.impact_evidence) == (
+        "AUTH-BYPASS",
+        "kev_cwe",
+        "CWE-287",
+    )
+
+
+def test_publications_since_refuses_an_unknown_stored_impact(state: State) -> None:
+    with state.transaction() as repo:
+        vulnerability_id = _vulnerability(repo)
+        repo._connection.execute(
+            insert(schema.publication).values(
+                endpoint_id="e",
+                vulnerability_id=vulnerability_id,
+                kind="new",
+                guid="g-bogus",
+                primary_id="CVE-2026-1",
+                band="high",
+                is_known_exploited=False,
+                impact_code="RCE",
+                impact_source="bogus",
+                impact_evidence=None,
+                products_json=[],
+                labels_json=[],
+                published_at=NOW,
+            )
+        )
+        with pytest.raises(schema.StateError, match="unknown impact code or source"):
+            repo.publications_since(["e"], NOW)
+
+
+def test_publications_since_refuses_an_unknown_stored_code(state: State) -> None:
+    with state.transaction() as repo:
+        vulnerability_id = _vulnerability(repo)
+        repo._connection.execute(
+            insert(schema.publication).values(
+                endpoint_id="e",
+                vulnerability_id=vulnerability_id,
+                kind="new",
+                guid="g-bogus-code",
+                primary_id="CVE-2026-1",
+                band="high",
+                is_known_exploited=False,
+                impact_code="BOGUS",
+                impact_source="kev_cwe",
+                impact_evidence="CWE-94",
+                products_json=[],
+                labels_json=[],
+                published_at=NOW,
+            )
+        )
+        with pytest.raises(schema.StateError, match="unknown impact code or source"):
+            repo.publications_since(["e"], NOW)

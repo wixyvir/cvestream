@@ -23,6 +23,7 @@ cvestream has two configuration layers:
   | `sources.<name>.enabled` | `true` | poll this source (`euvd`, `cisa_kev`, `cert_eu`) |
   | `sources.<name>.interval` | `PT15M` | polling interval, greater than 0 and at most 60 minutes |
   | `sources.euvd.page_pause` | `PT1.5S` | pause between two EUVD result pages, 0 to 60 seconds; EUVD answers 403 when paged faster than about 40 to 60 requests a minute (see [sources](sources.md)) |
+  | `render.description_max_chars` | `350` | longer descriptions are cut at a sentence boundary in the first paragraph of an item (what Slack shows) and shown in full further down; at least 100; no upper limit |
   | `config_provider` | `yaml` | where endpoints come from; only `yaml` exists for now |
   | `endpoints_file` | `endpoints.yaml` | path of the endpoints file, relative to the working directory |
   | `data_dir` | `data` | directory for runtime data, the state database included (`/data` in the image) |

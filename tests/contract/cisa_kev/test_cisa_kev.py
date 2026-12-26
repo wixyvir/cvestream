@@ -18,6 +18,7 @@ from cvestream.sources.base import (
     SourceContractError,
     SourcePayloadError,
     SourceTransportError,
+    get_json,
 )
 from cvestream.sources.cisa_kev import CATALOG_PAGE, CATALOG_URL, CisaKevAdapter
 
@@ -162,6 +163,84 @@ async def test_missing_or_odd_ransomware_flag_is_unknown(
     async with http:
         result = await adapter.fetch(None)
     assert result.records[2].kev[0].value.known_ransomware_use is None
+
+
+@pytest.mark.anyio
+async def test_cwes_are_kept_with_their_source(
+    respx_mock: respx.MockRouter,
+    make_adapter: Callable[[], tuple[CisaKevAdapter, HttpClient]],
+    fake_clock: FakeClock,
+) -> None:
+    _serve(respx_mock, FIXTURE.read_bytes())
+    adapter, http = make_adapter()
+    async with http:
+        result = await adapter.fetch(None)
+    assert result.skipped == 0
+    now = fake_clock.now()
+    cwes = {r.record_id: r.cwes for r in result.records}
+    assert cwes == {
+        "CVE-2026-114625": Sourced(("CWE-89",), "cisa_kev", now),
+        "CVE-2021-22555": Sourced(("CWE-787",), "cisa_kev", now),
+        "CVE-2023-3519": Sourced(("CWE-94",), "cisa_kev", now),
+        "CVE-2020-1472": Sourced(("CWE-330",), "cisa_kev", now),
+    }
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize(
+    ("edit", "expected"),
+    [
+        ("absent", None),
+        ("none", None),
+        ("empty", None),
+        ("not-a-list", None),
+        ("placeholders-only", None),
+        ("mixed", ("CWE-79", "CWE-94")),
+        ("leading-zeros", ("CWE-94",)),
+        ("unicode-digits", None),
+    ],
+)
+async def test_missing_empty_or_odd_cwes_are_none(
+    respx_mock: respx.MockRouter,
+    make_adapter: Callable[[], tuple[CisaKevAdapter, HttpClient]],
+    edit: str,
+    expected: tuple[str, ...] | None,
+) -> None:
+    catalog = _catalog()
+    entry = catalog["vulnerabilities"][0]
+    if edit == "absent":
+        entry.pop("cwes", None)
+    elif edit == "none":
+        entry["cwes"] = None
+    elif edit == "empty":
+        entry["cwes"] = []
+    elif edit == "not-a-list":
+        entry["cwes"] = "CWE-79"
+    elif edit == "placeholders-only":
+        entry["cwes"] = ["NVD-CWE-noinfo", "NVD-CWE-Other", 7]
+    elif edit == "mixed":
+        entry["cwes"] = [" cwe-79 ", "CWE-79", "NVD-CWE-noinfo", 7, "cwe-94"]
+    elif edit == "leading-zeros":
+        # normalised, and de-duplicated with the plain form
+        entry["cwes"] = ["CWE-094", "CWE-94", "cwe-0094"]
+    else:
+        # non-ASCII digits never match
+        entry["cwes"] = ["CWE-\N{ARABIC-INDIC DIGIT NINE}\N{ARABIC-INDIC DIGIT FOUR}"]
+    _serve(respx_mock, catalog)
+    adapter, http = make_adapter()
+    async with http:
+        result = await adapter.fetch(None)
+    # the entry is still emitted and never skipped because of `cwes`
+    assert len(result.records) == 4
+    assert result.skipped == 0
+    record = result.records[0]
+    assert record.record_id == "CVE-2026-114625"
+    if expected is None:
+        assert record.cwes is None
+    else:
+        assert record.cwes is not None
+        assert record.cwes.value == expected
+        assert record.cwes.source == "cisa_kev"
 
 
 @pytest.mark.anyio
@@ -368,6 +447,7 @@ async def test_network_failure_is_a_transport_error(
 async def test_live_cisa_kev_catalogue_matches_the_recorded_shape() -> None:
     async with HttpClient() as http:
         result = await CisaKevAdapter(http, SystemClock()).fetch(None)
+        payload = await get_json(http, "cisa_kev", CATALOG_URL)
     assert len(result.records) > 1000
     assert result.skipped == 0
     for record in result.records:
@@ -375,3 +455,12 @@ async def test_live_cisa_kev_catalogue_matches_the_recorded_shape() -> None:
         assert record.kev[0].value.catalog is KevCatalog.CISA_KEV
     assert any(r.kev[0].value.known_ransomware_use is True for r in result.records)
     assert result.next_cursor is not None
+    # AC 1, on the raw payload shape (not the adapter's filtered value):
+    # `cwes` is still a list on most entries. The bar sits well below the
+    # measured ~90% so catalogue drift does not make the test flaky.
+    assert isinstance(payload, dict)
+    raw_entries = payload.get("vulnerabilities")
+    assert isinstance(raw_entries, list)
+    entries = [e for e in raw_entries if isinstance(e, dict)]
+    with_cwes = sum(isinstance(e.get("cwes"), list) for e in entries)
+    assert with_cwes > 0.5 * len(entries)

@@ -139,7 +139,7 @@ def _require(value: datetime | None) -> datetime:
 
 def record_to_json(record: SourceRecord) -> dict[str, object]:
     """JSON-ready mapping of `record`; `record_from_json` is its inverse."""
-    return {
+    data: dict[str, object] = {
         "v": CODEC_VERSION,
         "source": record.source,
         "record_id": record.record_id,
@@ -164,10 +164,22 @@ def record_to_json(record: SourceRecord) -> dict[str, object]:
             None if record.epss is None else _sourced(record.epss, record.epss.value)
         ),
     }
+    # Written only when set (story 6.2): the content hash covers the whole
+    # JSON, so an always-present key would change every record's hash and
+    # make each look changed on its next fetch.
+    if record.cwes is not None:
+        data["cwes"] = _sourced(record.cwes, list(record.cwes.value))
+    return data
 
 
 def _opt_sourced_text(data: object) -> Sourced[str] | None:
     return None if data is None else _sourced_from_json(data, _text)
+
+
+def _cwes_from_json(data: object) -> Sourced[tuple[str, ...]] | None:
+    if data is None:
+        return None
+    return _sourced_from_json(data, lambda v: tuple(_text(x) for x in _sequence(v)))
 
 
 def _epss_from_json(data: object) -> Sourced[float] | None:
@@ -210,6 +222,7 @@ def record_from_json(data: Mapping[str, object]) -> SourceRecord:
             published_at=_from_dt(data["published_at"]),
             updated_at=_from_dt(data["updated_at"]),
             epss=_epss_from_json(data["epss"]),
+            cwes=_cwes_from_json(data.get("cwes")),
         )
     except KeyError:
         raise StateError("stored record is missing a field") from None
