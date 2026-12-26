@@ -364,3 +364,117 @@ async def test_too_large_is_not_retried(respx_mock: respx.MockRouter) -> None:
 
 def test_default_limit_is_sixteen_mebibytes() -> None:
     assert DEFAULT_MAX_BYTES == 16 * 1024 * 1024
+
+
+# --- post_json (story 6.3) -----------------------------------------------------
+
+POST_URL = "https://api.example.test/v1/chat/completions"
+
+
+@pytest.mark.anyio
+async def test_post_json_sends_body_and_content_type(
+    respx_mock: respx.MockRouter,
+) -> None:
+    route = respx_mock.post(POST_URL).respond(200, content=b'{"ok": true}')
+    async with _client(Recorder()) as http:
+        body = await http.post_json(POST_URL, {"model": "m", "messages": []})
+    assert body == b'{"ok": true}'
+    request = route.calls.last.request
+    assert request.headers["content-type"] == "application/json"
+    assert request.read() == b'{"model": "m", "messages": []}'
+
+
+@pytest.mark.anyio
+async def test_post_json_sends_extra_headers(respx_mock: respx.MockRouter) -> None:
+    route = respx_mock.post(POST_URL).respond(200, content=b"{}")
+    async with _client(Recorder()) as http:
+        await http.post_json(
+            POST_URL, {"a": 1}, headers={"Authorization": "Bearer secret"}
+        )
+    request = route.calls.last.request
+    assert request.headers["authorization"] == "Bearer secret"
+    assert request.headers["content-type"] == "application/json"
+
+
+@pytest.mark.anyio
+async def test_post_json_503_is_retried(respx_mock: respx.MockRouter) -> None:
+    route = respx_mock.post(POST_URL).mock(
+        side_effect=[httpx.Response(503), httpx.Response(200, content=b"ok")]
+    )
+    recorder = Recorder()
+    async with _client(recorder, random_value=0.5) as http:
+        assert await http.post_json(POST_URL, {}) == b"ok"
+    assert route.call_count == 2
+    assert recorder.delays == [0.5 * BACKOFF_BASE]
+
+
+@pytest.mark.anyio
+async def test_post_json_429_honours_retry_after(
+    respx_mock: respx.MockRouter,
+) -> None:
+    respx_mock.post(POST_URL).mock(
+        side_effect=[
+            httpx.Response(429, headers={"Retry-After": "7"}),
+            httpx.Response(200, content=b"ok"),
+        ]
+    )
+    recorder = Recorder()
+    async with _client(recorder) as http:
+        assert await http.post_json(POST_URL, {}) == b"ok"
+    assert recorder.delays == [7.0]
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [400, 401, 403, 404])
+async def test_post_json_other_4xx_not_retried(
+    respx_mock: respx.MockRouter, status: int
+) -> None:
+    route = respx_mock.post(POST_URL).respond(status)
+    recorder = Recorder()
+    async with _client(recorder) as http:
+        with pytest.raises(HttpStatusError) as excinfo:
+            await http.post_json(POST_URL, {})
+    assert excinfo.value.status_code == status
+    assert route.call_count == 1
+    assert recorder.delays == []
+
+
+@pytest.mark.anyio
+@pytest.mark.parametrize("status", [302, 307, 308])
+async def test_post_json_redirects_are_never_followed(
+    respx_mock: respx.MockRouter, status: int
+) -> None:
+    target = respx_mock.post("https://example.test/elsewhere").respond(
+        200, content=b"x"
+    )
+    respx_mock.post(POST_URL).respond(
+        status, headers={"Location": "https://example.test/elsewhere"}
+    )
+    recorder = Recorder()
+    async with _client(recorder) as http:
+        with pytest.raises(HttpStatusError) as excinfo:
+            await http.post_json(POST_URL, {"key": "value"})
+    assert excinfo.value.status_code == status
+    assert target.call_count == 0  # the redirect target is never called
+    assert recorder.delays == []
+
+
+@pytest.mark.anyio
+async def test_post_json_oversized_body_refused(respx_mock: respx.MockRouter) -> None:
+    respx_mock.post(POST_URL).respond(200, content=b"x" * 200)
+    recorder = Recorder()
+    async with _client(recorder) as http:
+        with pytest.raises(HttpResponseTooLargeError):
+            await http.post_json(POST_URL, {}, max_bytes=100)
+    assert recorder.delays == []
+
+
+@pytest.mark.anyio
+async def test_post_json_timeout_is_retried(respx_mock: respx.MockRouter) -> None:
+    route = respx_mock.post(POST_URL).mock(
+        side_effect=[httpx.ReadTimeout("slow"), httpx.Response(200, content=b"ok")]
+    )
+    recorder = Recorder()
+    async with _client(recorder) as http:
+        assert await http.post_json(POST_URL, {}) == b"ok"
+    assert route.call_count == 2
