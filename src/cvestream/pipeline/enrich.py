@@ -18,8 +18,10 @@ from cvestream.domain.enrichment import (
     StoredVerdict,
     input_hash,
 )
+from cvestream.domain.identity import alias_sort_key
 from cvestream.domain.model import Vulnerability
 from cvestream.domain.publication import PublicationDecision
+from cvestream.pipeline.render import shown_description
 
 
 @dataclass(frozen=True, slots=True)
@@ -62,29 +64,18 @@ class EnrichmentCandidate:
     vulnerability: Vulnerability
     # The first matched product entry's summary mode override, if any.
     entry_summary: SummaryMode | None
-    # Priority sort key: (not known-exploited, -band_rank, primary_id).
-    sort_key: tuple[int, int, str]
+    # Priority sort key: (not known-exploited, -band_rank, natural primary ID).
+    sort_key: tuple[int, int, tuple[int, int, str]]
 
 
-def _shown_description(vulnerability: Vulnerability) -> str:
-    """The description the reader sees, collapsed to one line; "" when none.
-
-    Same rule as `render._shown_description`: whitespace collapsed, and a
-    description that collapses to nothing counts as no description.
-    """
-    if not vulnerability.descriptions:
-        return ""
-    return " ".join(vulnerability.descriptions[0].value.split())
-
-
-def _effective_summary_mode(
+def effective_summary_mode(
     entry_summary: SummaryMode | None, default: SummaryMode
 ) -> SummaryMode:
     """The entry's `summary` override, else the global `llm.summary`."""
     return entry_summary if entry_summary is not None else default
 
 
-def _needs_summary(mode: SummaryMode, shown: str, description_max_chars: int) -> bool:
+def needs_summary(mode: SummaryMode, shown: str, description_max_chars: int) -> bool:
     """Whether the effective mode asks for a summary (AC 10)."""
     if mode is SummaryMode.OFF:
         return False
@@ -107,27 +98,28 @@ def build_candidates(
 
     Only single items (not group members) with a non-empty shown description
     are candidates. Group members are excluded: their body shows neither a
-    description nor a code (open question 2 decided 2026-12-26: group-level
-    summaries are a separate concern).
+    description nor a code. Group-level AI summaries (open question 2,
+    decided 2026-12-26) are story 6.5, not this story.
     """
     candidates: list[EnrichmentCandidate] = []
     for vulnerability_id, decision, group_guid, vulnerability, entry_summary in planned:
         if group_guid is not None:
             continue  # group members are not enriched individually
-        shown = _shown_description(vulnerability)
+        shown = shown_description(vulnerability)
         if not shown:
             continue
-        mode = _effective_summary_mode(entry_summary, default_summary)
+        mode = effective_summary_mode(entry_summary, default_summary)
         needs_classify = classify and decision.impact.code is None
-        needs_summary = _needs_summary(mode, shown, description_max_chars)
-        if not needs_classify and not needs_summary:
+        want_summary = needs_summary(mode, shown, description_max_chars)
+        if not needs_classify and not want_summary:
             continue
-        # Priority: known-exploited first, then band descending, then primary ID.
+        # Priority: known-exploited first, then band descending, then
+        # primary ID in natural order (CVE-2026-9999 before CVE-2026-10000).
         band_rank = decision.band.rank
         sort_key = (
             0 if decision.is_known_exploited else 1,
             -band_rank,
-            decision.primary_id,
+            alias_sort_key(decision.primary_id),
         )
         candidates.append(
             EnrichmentCandidate(
@@ -163,24 +155,26 @@ def build_requests(
     requests: list[EnrichmentRequest] = []
     seen: set[tuple[LlmTask, str]] = set()
     for candidate in candidates:
-        shown = _shown_description(candidate.vulnerability)
+        shown = shown_description(candidate.vulnerability)
         if not shown:
             continue
         ih = input_hash(shown)
-        mode = _effective_summary_mode(candidate.entry_summary, default_summary)
+        mode = effective_summary_mode(candidate.entry_summary, default_summary)
         # classify before summary for one item (AC 5).
         tasks: list[LlmTask] = []
         if classify and candidate.decision.impact.code is None:
             tasks.append(LlmTask.CLASSIFY)
-        if _needs_summary(mode, shown, description_max_chars):
+        if needs_summary(mode, shown, description_max_chars):
             tasks.append(LlmTask.SUMMARY)
         for task in tasks:
             key = (task, ih)
             if key in seen:
                 continue
-            # Look for a stored verdict; found → no request (AC 7).
+            # Look for a stored verdict; found → no request (AC 7). The key
+            # stays open: another vulnerability with the same text but no
+            # verdict of its own must still get a request (verdicts are per
+            # vulnerability).
             if find_verdict(candidate.vulnerability_id, task, ih) is not None:
-                seen.add(key)
                 continue
             seen.add(key)
             requests.append(EnrichmentRequest(task=task, input_hash=ih, text=shown))

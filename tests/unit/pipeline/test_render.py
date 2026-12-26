@@ -42,6 +42,7 @@ from cvestream.pipeline.render import (
     render_feed,
 )
 from cvestream.sources.euvd import BASE_URL, EuvdAdapter
+from cvestream.state.repository import StoredSummary
 from tests.conftest import FakeClock
 
 NOW = datetime(2026, 10, 26, 20, 0, tzinfo=UTC)
@@ -1589,3 +1590,67 @@ def test_truncation_and_provenance_are_deterministic() -> None:
     vulnerability = replace(_full_vulnerability(), descriptions=(_sourced(long_text),))
     entry = _entry(vulnerability=vulnerability, impact=_KEV_CWE_RCE)
     assert render_feed(ENDPOINT, [entry]) == render_feed(ENDPOINT, [entry])
+
+
+# --- AI values (story 6.3, AC 13, AC 15) ---------------------------------------
+
+_AI_CODE = Classification(ImpactCode.RCE, ImpactSource.LLM, "mistral-small-latest v1")
+_AI_SUMMARY = StoredSummary("Plain words here", "mistral-small-latest", 1)
+
+
+def test_the_ai_code_shows_ai_in_the_facts_and_the_provenance() -> None:
+    lines = _lines(_entry(impact=_AI_CODE))
+    assert any("RCE (AI)" in line for line in lines)
+    assert lines[-1] == f"Provenance: code AI (mistral-small-latest v1){DOT}text EUVD"
+
+
+def test_the_ai_summary_replaces_the_description_and_names_the_model() -> None:
+    entry = _entry(impact=_KEV_CWE_RCE, summary=_AI_SUMMARY)
+    body = _html(entry)
+    assert "<b>Summary (AI):</b> Plain words here" in body
+    assert "<b>Description:</b>" not in body
+    # The full description always follows Affected: (AC 13).
+    assert body.index("<b>Affected:</b>") < body.index("<b>Full description:</b>")
+    lines = _lines(entry)
+    assert lines[-1] == (
+        f"Provenance: code KEV CWE-94{DOT}text EUVD, "
+        "AI summary (mistral-small-latest v1)"
+    )
+
+
+def test_the_ai_summary_is_html_escaped() -> None:
+    entry = _entry(
+        impact=_KEV_CWE_RCE,
+        summary=StoredSummary("<script>alert(1)</script>", "m", 1),
+    )
+    xml = render_feed(ENDPOINT, [entry])
+    assert b"<script>" not in xml
+    # Escaped twice: HTML, then XML (as for source text).
+    assert b"&amp;lt;script&amp;gt;" in xml
+
+
+def test_the_ai_summary_without_a_description_left_omits_the_full_block() -> None:
+    # The source blanked its description after the summary was published:
+    # the block is left out, not shown as "unknown", and the provenance
+    # still names the model behind the summary still shown.
+    vulnerability = replace(_full_vulnerability(), descriptions=())
+    entry = _entry(
+        vulnerability=vulnerability, impact=_KEV_CWE_RCE, summary=_AI_SUMMARY
+    )
+    body = _html(entry)
+    assert "<b>Summary (AI):</b> Plain words here" in body
+    assert "Full description:" not in body
+    lines = _lines(entry)
+    assert lines[-1] == (
+        f"Provenance: code KEV CWE-94{DOT}AI summary (mistral-small-latest v1)"
+    )
+
+
+def test_description_mode_counts_the_ai_summary() -> None:
+    vulnerability = _full_vulnerability()
+    assert description_mode(vulnerability, 500, ai_summary=True) == "summary"
+    assert description_mode(vulnerability, 500) == "verbatim"
+    bare = _bare().vulnerability
+    assert description_mode(bare, 500) is None
+    # An AI summary is shown even when the description has since emptied.
+    assert description_mode(bare, 500, ai_summary=True) == "summary"

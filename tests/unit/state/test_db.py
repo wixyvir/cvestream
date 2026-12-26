@@ -381,3 +381,39 @@ def test_the_impact_migration_keeps_rows_and_can_be_downgraded(
     assert "impact_evidence" not in columns
     assert _raw(state, "SELECT count(*) FROM publication") == [(1,)]
     state.dispose()
+
+
+NOW = datetime(2026, 10, 26, 12, 0, tzinfo=UTC)
+
+
+def test_preview_rolls_back_every_write(state: State) -> None:
+    with state.transaction() as repo:
+        repo.set_cursor("euvd", "before", NOW)
+    with state.preview() as repo:
+        repo.set_cursor("euvd", "preview", NOW)
+        repo.create_vulnerability(NOW)
+        assert repo.cursors() == {"euvd": "preview"}
+    # Nothing from the preview pass survives.
+    with state.transaction() as repo:
+        assert repo.cursors() == {"euvd": "before"}
+        assert repo._connection.execute(select(schema.vulnerability)).all() == []
+
+
+def test_preview_releases_the_write_lock(state: State) -> None:
+    # The preview pass writes, then rolls back: the next transaction must
+    # open at once, before any LLM call (story 6.3, AC 8).
+    with state.preview() as repo:
+        repo.create_vulnerability(NOW)
+    with state.transaction() as repo:
+        repo.create_vulnerability(NOW)
+    with state.transaction() as repo:
+        assert len(repo._connection.execute(select(schema.vulnerability)).all()) == 1
+
+
+def test_preview_rolls_back_on_exception(state: State) -> None:
+    with pytest.raises(RuntimeError):
+        with state.preview() as repo:
+            repo.create_vulnerability(NOW)
+            raise RuntimeError("boom")
+    with state.transaction() as repo:
+        assert repo._connection.execute(select(schema.vulnerability)).all() == []

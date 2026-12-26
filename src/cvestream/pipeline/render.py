@@ -367,19 +367,17 @@ def _affected(vulnerability: Vulnerability) -> str:
     return "; ".join(parts) if parts else UNKNOWN
 
 
-def _shown_description(vulnerability: Vulnerability) -> str:
+def shown_description(vulnerability: Vulnerability) -> str:
     """The description the reader sees, collapsed to one line; "" when none.
 
     A description that collapses to nothing (whitespace only) counts as no
-    description, everywhere the shown text is measured (story 6.2).
+    description, everywhere the shown text is measured (story 6.2). Public:
+    the enrichment policy and the pipeline hash this exact text, so the
+    preview pass, the write phase and the renderer can never disagree.
     """
     if not vulnerability.descriptions:
         return ""
     return _one_line(vulnerability.descriptions[0].value)
-
-
-def _summary(vulnerability: Vulnerability) -> str:
-    return _shown_description(vulnerability) or UNKNOWN
 
 
 def cut_description(text: str, limit: int) -> str | None:
@@ -404,13 +402,19 @@ def cut_description(text: str, limit: int) -> str | None:
     return f"{text[: limit - 1]}{ellipsis}"
 
 
-def description_mode(vulnerability: Vulnerability, max_chars: int) -> str | None:
-    """`verbatim`, `truncated`, or `None` when there is no description (story 6.2).
+def description_mode(
+    vulnerability: Vulnerability, max_chars: int, *, ai_summary: bool = False
+) -> str | None:
+    """`verbatim`, `truncated`, `summary`, or `None` when nothing is shown.
 
-    Measured on the text the reader sees (`_summary`), so it and the renderer
-    can never disagree.
+    `summary` when an accepted AI summary is shown (story 6.3), whatever the
+    description does now; `None` when there is no description and no summary.
+    Measured on the text the reader sees (`shown_description`), so the
+    counter and the renderer can never disagree.
     """
-    shown = _shown_description(vulnerability)
+    if ai_summary:
+        return "summary"
+    shown = shown_description(vulnerability)
     if not shown:
         return None
     return "truncated" if cut_description(shown, max_chars) is not None else "verbatim"
@@ -433,20 +437,29 @@ def _provenance(entry: FeedEntry, cut: str | None) -> str | None:
     The code part comes from the stored values only; the text part names the
     source of the description shown at render time and whether it was cut
     (story 6.2, open question 6: render-time source name). When an AI summary
-    is shown (story 6.3), the text part names the model and prompt version
-    instead. `None` on rows older than the impact columns.
+    is shown (story 6.3), the text part keeps the source name and adds the
+    model and prompt version: `text EUVD, AI summary (mistral-small-latest
+    v1)`; with no description left, `AI summary (mistral-small-latest v1)`.
+    `None` on rows older than the impact columns.
     """
     if entry.impact is None:
         return None
     dot = " \N{MIDDLE DOT} "
     code_part = _provenance_code_part(entry.impact)
     vulnerability = entry.vulnerability
-    if not _shown_description(vulnerability):
-        text = f"code {code_part}"
-    elif entry.summary is not None:
-        # AI summary shown (story 6.3): name the model and prompt version.
+    shown = shown_description(vulnerability)
+    if entry.summary is not None:
+        # AI summary shown (story 6.3): name the model and prompt version,
+        # and keep the source of the full description when there is one.
         ai_ref = f"{entry.summary.model} v{entry.summary.prompt_version}"
-        text = f"code {code_part}{dot}text {ai_ref}, AI summary"
+        if shown:
+            source = vulnerability.descriptions[0].source
+            name = _SOURCE_NAMES.get(source, source)
+            text = f"code {code_part}{dot}text {name}, AI summary ({ai_ref})"
+        else:
+            text = f"code {code_part}{dot}AI summary ({ai_ref})"
+    elif not shown:
+        text = f"code {code_part}"
     else:
         source = vulnerability.descriptions[0].source
         name = _SOURCE_NAMES.get(source, source)
@@ -527,7 +540,8 @@ def _description(entry: FeedEntry, records: Sequence[RecordRef], max_chars: int)
     with the provenance line.
     """
     vulnerability = entry.vulnerability
-    shown = _summary(vulnerability)
+    shown_text = shown_description(vulnerability)
+    shown = shown_text or UNKNOWN
     cut = cut_description(shown, max_chars)
     ids_lines = [
         _field("IDs", _h(_ids(vulnerability))),
@@ -558,8 +572,10 @@ def _description(entry: FeedEntry, records: Sequence[RecordRef], max_chars: int)
         f"<p>{_field('Affected', _h(_affected(vulnerability)))}</p>",
     ]
     # Story 6.3: with an AI summary, the full description always follows
-    # Affected: (whatever its length). Without one, only when cut (story 6.2).
-    if has_ai_summary or cut is not None:
+    # Affected: (whatever its length), unless the description has since
+    # become empty — that block is left out, not shown as "unknown".
+    # Without one, only when cut (story 6.2).
+    if (has_ai_summary and shown_text) or cut is not None:
         blocks.append(f"<p>{_field('Full description', _h(shown))}</p>")
     blocks += [
         "<p>" + "<br/>\n".join(ids_lines) + "</p>",

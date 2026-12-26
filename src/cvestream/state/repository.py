@@ -422,15 +422,22 @@ class Repository:
         vulnerability_id: int,
         task: LlmTask,
         input_hash: str,
+        *,
+        model: str,
+        prompt_version: int,
     ) -> StoredVerdict | None:
         """The stored verdict for (task, vulnerability, input hash).
 
-        Lookup order (story 6.3 AC 14):
-        1. a verdict referenced by a publication of this vulnerability with
-           this input hash, whatever its model or prompt version;
-        2. the exact key (same prompt version and model), lowest `id` wins.
+        Lookup order (story 6.3 AC 14, AC 7):
+        1. an accepted verdict referenced by a publication of this
+           vulnerability with this input hash (frozen once published),
+           whatever its model or prompt version;
+        2. the exact key (same model and prompt version), lowest `id` wins,
+           accepted or rejected: a content-rule rejection is not asked
+           again, but a new model or prompt version asks again.
         """
-        # 1. Referenced by a publication (frozen once published).
+        # 1. Referenced by a publication (frozen once published). Accepted
+        # only: a rejected verdict never blocks a re-ask (AC 7).
         row = self._connection.execute(
             select(
                 schema.llm_verdict.c.id,
@@ -451,6 +458,7 @@ class Repository:
                 schema.publication.c.vulnerability_id == vulnerability_id,
                 schema.llm_verdict.c.task == task.value,
                 schema.llm_verdict.c.input_hash == input_hash,
+                schema.llm_verdict.c.is_accepted.is_(True),
             )
             .order_by(schema.llm_verdict.c.id)
             .limit(1)
@@ -465,7 +473,7 @@ class Repository:
                 output=row.output,
                 is_accepted=row.is_accepted,
             )
-        # 2. Exact key match, lowest id wins.
+        # 2. Exact key match (same model and prompt version), lowest id wins.
         row = self._connection.execute(
             select(
                 schema.llm_verdict.c.id,
@@ -480,6 +488,8 @@ class Repository:
                 schema.llm_verdict.c.vulnerability_id == vulnerability_id,
                 schema.llm_verdict.c.task == task.value,
                 schema.llm_verdict.c.input_hash == input_hash,
+                schema.llm_verdict.c.model == model,
+                schema.llm_verdict.c.prompt_version == prompt_version,
             )
             .order_by(schema.llm_verdict.c.id)
             .limit(1)
@@ -555,6 +565,7 @@ class Repository:
                     schema.llm_verdict.c.output.label("summary_output"),
                     schema.llm_verdict.c.model.label("summary_model"),
                     schema.llm_verdict.c.prompt_version.label("summary_prompt_version"),
+                    schema.llm_verdict.c.is_accepted.label("summary_is_accepted"),
                 )
                 .select_from(schema.publication)
                 .outerjoin(
@@ -572,9 +583,12 @@ class Repository:
             )
             for row in rows:
                 summary: StoredSummary | None = None
+                # A rejected verdict is never rendered, even if an old row
+                # references it: only the accepted text is shown.
                 if (
                     row.summary_verdict_id is not None
                     and row.summary_output is not None
+                    and row.summary_is_accepted
                 ):
                     summary = StoredSummary(
                         text=row.summary_output,

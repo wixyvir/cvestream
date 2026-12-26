@@ -15,6 +15,7 @@ import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import datetime
+from functools import partial
 from types import MappingProxyType
 
 import structlog
@@ -28,7 +29,7 @@ from cvestream.config.provider import (
 )
 from cvestream.domain.classification import Classification, ImpactCode, ImpactSource
 from cvestream.domain.endpoint import Endpoint, SummaryMode
-from cvestream.domain.enrichment import Answer, LlmTask, input_hash
+from cvestream.domain.enrichment import Answer, LlmTask, StoredVerdict, input_hash
 from cvestream.domain.matcher import DropReason, match_outcome
 from cvestream.domain.model import Vulnerability
 from cvestream.domain.publication import (
@@ -45,9 +46,13 @@ from cvestream.pipeline.correlate import (
     normalize_all,
 )
 from cvestream.pipeline.enrich import (
+    Enricher,
     Enrichment,
     build_candidates,
     build_requests,
+    effective_summary_mode,
+    needs_summary,
+    resolve_answer,
 )
 from cvestream.pipeline.render import (
     FeedEntry,
@@ -56,6 +61,7 @@ from cvestream.pipeline.render import (
     description_mode,
     etag_of,
     render_feed,
+    shown_description,
 )
 from cvestream.pipeline.summary import log_summary, summarize
 from cvestream.settings import DEFAULT_DESCRIPTION_MAX_CHARS
@@ -89,9 +95,11 @@ class RunResult:
     # Per enabled endpoint with require_score: not-yet-published vulnerabilities
     # it held back.
     held_back: Mapping[str, int]
-    # Description modes of the run's decisions rendered as single items (story
-    # 6.2): `verbatim` / `truncated`, zeros included. Group members and
-    # decisions without any description are not counted.
+    # Description modes of the run's decisions rendered as single items
+    # (story 6.2, story 6.3): `verbatim` / `truncated` / `summary`, zeros
+    # included. Group members are not counted; a decision with an accepted
+    # AI summary counts as `summary` even when its description has since
+    # become empty.
     description: Mapping[str, int]
     # LLM enrichment counters (story 6.3): calls, cache_hits, failures,
     # budget_exhausted. All zeros when the LLM is off.
@@ -158,7 +166,6 @@ class _Plan:
     endpoints: list[Endpoint]
     planned: dict[str, list[_PlannedDecision]]  # endpoint_id -> decisions
     held_back: dict[str, int]
-    description: dict[str, int]
 
 
 def _plan(
@@ -182,6 +189,7 @@ def _plan(
         repo,
         (record for batch in batches for record in batch.result.records),
         now,
+        quiet=quiet,
     )
     for batch in batches:
         # No cursor from the adapter (KEV catalogues): leave it untouched.
@@ -204,7 +212,6 @@ def _plan(
         [e.id for e in endpoints], vulnerabilities.keys()
     )
     held_back = {e.id: 0 for e in endpoints if e.rules.require_score}
-    description = {"verbatim": 0, "truncated": 0}
     planned: dict[str, list[_PlannedDecision]] = {}
     for endpoint in endpoints:
         candidates = recent if endpoint.id in with_history else backfill
@@ -274,14 +281,6 @@ def _plan(
             endpoint_planned.append(
                 _PlannedDecision(vulnerability_id, decision, group_guid)
             )
-            # Counted only for decisions rendered as single items, and only
-            # when there is a description (story 6.2, AC 10).
-            if group_guid is None:
-                mode = description_mode(
-                    vulnerabilities[vulnerability_id], description_max_chars
-                )
-                if mode is not None:
-                    description[mode] += 1
         planned[endpoint.id] = endpoint_planned
     return _Plan(
         correlation=correlation,
@@ -289,15 +288,74 @@ def _plan(
         endpoints=endpoints,
         planned=planned,
         held_back=held_back,
-        description=description,
     )
 
 
-def _shown_description(vulnerability: Vulnerability) -> str:
-    """The description the reader sees, collapsed to one line; "" when none."""
-    if not vulnerability.descriptions:
-        return ""
-    return " ".join(vulnerability.descriptions[0].value.split())
+def _find_verdict(
+    repository: Repository,
+    enricher: Enricher,
+    vulnerability_id: int,
+    task: LlmTask,
+    ih: str,
+) -> StoredVerdict | None:
+    """The stored verdict for this run's model and prompt versions (AC 7)."""
+    return repository.find_verdict(
+        vulnerability_id,
+        task,
+        ih,
+        model=enricher.model,
+        prompt_version=enricher.prompt_version(task),
+    )
+
+
+def _store_verdict(
+    repository: Repository,
+    enricher: Enricher,
+    vulnerability_id: int,
+    task: LlmTask,
+    ih: str,
+    answer: Answer,
+    now: datetime,
+    fresh_verdict_ids: set[int],
+) -> int:
+    """Store a fresh answer, accepted or rejected, for the audit trail (AC 7).
+
+    The rejected text is kept (cut to 1,000 characters by `add_verdict`);
+    only an accepted verdict is referenced from the publication.
+    """
+    verdict_id = repository.add_verdict(
+        vulnerability_id,
+        task,
+        ih,
+        enricher.prompt_version(task),
+        enricher.model,
+        answer.output,
+        answer.is_accepted,
+        now,
+    )
+    fresh_verdict_ids.add(verdict_id)
+    return verdict_id
+
+
+def _note_cache_hit(
+    llm_counters: dict[str, int],
+    counted_hits: set[tuple[int, LlmTask]],
+    fresh_verdict_ids: set[int],
+    vulnerability_id: int,
+    task: LlmTask,
+    verdict: StoredVerdict,
+) -> None:
+    """Count a stored verdict this run reused, once per distinct pair.
+
+    A verdict created earlier in this same run is reuse, not a cache hit,
+    and two endpoints reusing one verdict count once (AC 17).
+    """
+    if verdict.id in fresh_verdict_ids:
+        return
+    pair = (vulnerability_id, task)
+    if pair not in counted_hits:
+        counted_hits.add(pair)
+        llm_counters["cache_hits"] += 1
 
 
 def run(
@@ -364,12 +422,13 @@ def run(
                 classify=enrichment.classify,
                 description_max_chars=description_max_chars,
             )
+
             requests = build_requests(
                 candidates,
                 default_summary=enrichment.summary,
                 classify=enrichment.classify,
                 description_max_chars=description_max_chars,
-                find_verdict=preview_repo.find_verdict,
+                find_verdict=partial(_find_verdict, preview_repo, enrichment.enricher),
             )
         # No transaction is open here: call the enricher.
         if requests:
@@ -389,7 +448,12 @@ def run(
         vulnerabilities = plan.vulnerabilities
         endpoints = plan.endpoints
         held_back = plan.held_back
-        description = plan.description
+        # Counted in the write phase, once the verdicts are known (AC 17).
+        description = {"verbatim": 0, "truncated": 0, "summary": 0}
+        # Verdict rows created by this run: reusing one is not a cache hit.
+        fresh_verdict_ids: set[int] = set()
+        # Distinct (vulnerability, task) pairs served from a stored verdict.
+        counted_hits: set[tuple[int, LlmTask]] = set()
 
         # Write phase: apply enrichment, add publications, render feeds.
         for endpoint in endpoints:
@@ -401,116 +465,116 @@ def run(
 
                 # Apply enrichment answers (LLM on only).
                 if enrichment is not None and planned_decision.group_guid is None:
-                    shown = _shown_description(vulnerability)
+                    enricher = enrichment.enricher
+                    find = partial(_find_verdict, repository, enricher)
+                    shown = shown_description(vulnerability)
                     if shown:
                         ih = input_hash(shown)
+                        vulnerability_id = planned_decision.vulnerability_id
                         # Classify: replace the impact code when accepted.
                         if enrichment.classify and decision.impact.code is None:
-                            verdict = repository.find_verdict(
-                                planned_decision.vulnerability_id, LlmTask.CLASSIFY, ih
+                            answer, verdict = resolve_answer(
+                                vulnerability_id,
+                                LlmTask.CLASSIFY,
+                                ih,
+                                find_verdict=find,
+                                run_answers=run_answers,
                             )
-                            answer = run_answers.get((LlmTask.CLASSIFY, ih))
                             if verdict is not None:
-                                impact_verdict_id = verdict.id
-                                if verdict.is_accepted and verdict.output is not None:
-                                    try:
-                                        code = ImpactCode(verdict.output)
-                                        evidence = (
-                                            f"{verdict.model} v{verdict.prompt_version}"
-                                        )
-                                        decision = dataclasses.replace(
-                                            decision,
-                                            impact=Classification(
-                                                code,
-                                                ImpactSource.LLM,
-                                                evidence,
-                                            ),
-                                        )
-                                        llm_counters["cache_hits"] += 1
-                                    except ValueError:
-                                        pass
-                                elif verdict.is_accepted:
-                                    llm_counters["cache_hits"] += 1
+                                _note_cache_hit(
+                                    llm_counters,
+                                    counted_hits,
+                                    fresh_verdict_ids,
+                                    vulnerability_id,
+                                    LlmTask.CLASSIFY,
+                                    verdict,
+                                )
+                                if verdict.is_accepted:
+                                    # Frozen once published; a rejected verdict
+                                    # is never referenced (AC 7).
+                                    impact_verdict_id = verdict.id
                             elif answer is not None:
-                                if answer.is_accepted and answer.output is not None:
-                                    try:
-                                        code = ImpactCode(answer.output)
-                                        decision = dataclasses.replace(
-                                            decision,
-                                            impact=Classification(
-                                                code,
-                                                ImpactSource.LLM,
-                                                f"{enrichment.enricher.model} "
-                                                f"v{enrichment.enricher.prompt_version(LlmTask.CLASSIFY)}",
-                                            ),
-                                        )
-                                    except ValueError:
-                                        log.warning(
-                                            "llm.rejected",
-                                            task=LlmTask.CLASSIFY.value,
-                                            reason="unknown_code",
-                                        )
-                                # Store the verdict (accepted or rejected).
-                                impact_verdict_id = repository.add_verdict(
-                                    planned_decision.vulnerability_id,
+                                new_id = _store_verdict(
+                                    repository,
+                                    enricher,
+                                    vulnerability_id,
                                     LlmTask.CLASSIFY,
                                     ih,
-                                    enrichment.enricher.prompt_version(
-                                        LlmTask.CLASSIFY
-                                    ),
-                                    enrichment.enricher.model,
-                                    answer.output,
-                                    answer.is_accepted,
+                                    answer,
                                     now,
+                                    fresh_verdict_ids,
                                 )
-                                if not answer.is_accepted:
+                                if answer.is_accepted:
+                                    impact_verdict_id = new_id
+                            if (
+                                answer is not None
+                                and answer.is_accepted
+                                and answer.output is not None
+                            ):
+                                try:
+                                    code = ImpactCode(answer.output)
+                                except ValueError:
+                                    # Defensive: an accepted stored verdict
+                                    # holding an unknown code.
                                     log.warning(
                                         "llm.rejected",
                                         task=LlmTask.CLASSIFY.value,
-                                        reason="content_rule",
+                                        reason="unknown_code",
+                                    )
+                                else:
+                                    evidence = (
+                                        f"{verdict.model} v{verdict.prompt_version}"
+                                        if verdict is not None
+                                        else f"{enricher.model} "
+                                        f"v{enricher.prompt_version(LlmTask.CLASSIFY)}"
+                                    )
+                                    decision = dataclasses.replace(
+                                        decision,
+                                        impact=Classification(
+                                            code, ImpactSource.LLM, evidence
+                                        ),
                                     )
 
-                        # Summary: store the verdict for rendering (Task 8).
+                        # Summary: reference the verdict for rendering (Task 8).
                         entry_summary: SummaryMode | None = None
                         if decision.products:
                             for pe in endpoint.products:
                                 if pe.name == decision.products[0]:
                                     entry_summary = pe.summary
                                     break
-                        mode = (
-                            entry_summary
-                            if entry_summary is not None
-                            else enrichment.summary
-                        )
-                        needs_summary = mode is SummaryMode.ALWAYS or (
-                            mode is SummaryMode.ON_OVERFLOW
-                            and len(shown) > description_max_chars
-                        )
-                        if mode is not SummaryMode.OFF and needs_summary:
-                            verdict = repository.find_verdict(
-                                planned_decision.vulnerability_id, LlmTask.SUMMARY, ih
+                        mode = effective_summary_mode(entry_summary, enrichment.summary)
+                        if needs_summary(mode, shown, description_max_chars):
+                            answer, verdict = resolve_answer(
+                                vulnerability_id,
+                                LlmTask.SUMMARY,
+                                ih,
+                                find_verdict=find,
+                                run_answers=run_answers,
                             )
-                            answer = run_answers.get((LlmTask.SUMMARY, ih))
                             if verdict is not None:
-                                summary_verdict_id = verdict.id
-                                llm_counters["cache_hits"] += 1
+                                _note_cache_hit(
+                                    llm_counters,
+                                    counted_hits,
+                                    fresh_verdict_ids,
+                                    vulnerability_id,
+                                    LlmTask.SUMMARY,
+                                    verdict,
+                                )
+                                if verdict.is_accepted and verdict.output is not None:
+                                    summary_verdict_id = verdict.id
                             elif answer is not None:
-                                summary_verdict_id = repository.add_verdict(
-                                    planned_decision.vulnerability_id,
+                                new_id = _store_verdict(
+                                    repository,
+                                    enricher,
+                                    vulnerability_id,
                                     LlmTask.SUMMARY,
                                     ih,
-                                    enrichment.enricher.prompt_version(LlmTask.SUMMARY),
-                                    enrichment.enricher.model,
-                                    answer.output,
-                                    answer.is_accepted,
+                                    answer,
                                     now,
+                                    fresh_verdict_ids,
                                 )
-                                if not answer.is_accepted:
-                                    log.warning(
-                                        "llm.rejected",
-                                        task=LlmTask.SUMMARY.value,
-                                        reason="content_rule",
-                                    )
+                                if answer.is_accepted and answer.output is not None:
+                                    summary_verdict_id = new_id
 
                 repository.add_publication(
                     planned_decision.vulnerability_id,
@@ -521,6 +585,16 @@ def run(
                     impact_verdict_id=impact_verdict_id,
                 )
                 decided.append(decision)
+                # Description mode of this single item, once the verdict is
+                # known, so the counter and the renderer agree (AC 17).
+                if planned_decision.group_guid is None:
+                    desc_mode = description_mode(
+                        vulnerability,
+                        description_max_chars,
+                        ai_summary=summary_verdict_id is not None,
+                    )
+                    if desc_mode is not None:
+                        description[desc_mode] += 1
                 fields: dict[str, object] = {
                     "endpoint_id": decision.endpoint_id,
                     "vuln_id": decision.primary_id,

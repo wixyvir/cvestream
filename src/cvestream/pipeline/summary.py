@@ -46,7 +46,7 @@ class CycleSummary:
     # it held back.
     held_back: Mapping[str, int]
     # Impact-code sources over every decision of the run, group members
-    # included, every key present (`llm` stays 0 until story 6.3).
+    # included, every key present (`llm` counts the AI codes of story 6.3).
     classification: Mapping[str, int]
     # Description modes over the run's decisions rendered as single items.
     description: Mapping[str, int]

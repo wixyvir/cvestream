@@ -103,9 +103,17 @@ class CorrelationResult:
 
 
 def correlate(
-    repository: Repository, records: Iterable[SourceRecord], now: datetime
+    repository: Repository,
+    records: Iterable[SourceRecord],
+    now: datetime,
+    *,
+    quiet: bool = False,
 ) -> CorrelationResult:
-    """Store `records`, merge what they link, and report what changed."""
+    """Store `records`, merge what they link, and report what changed.
+
+    `quiet` silences the `pipeline.vulnerabilities_merged` event: the
+    pipeline's preview pass runs this same code and must not double-log it.
+    """
     touched: set[int] = set()
     stored_count = changed_count = skipped = 0
     for record in records:
@@ -134,7 +142,8 @@ def correlate(
                 absorbed = candidates - {vulnerability_id}
                 repository.merge_vulnerabilities(vulnerability_id, absorbed)
                 touched -= absorbed
-                log.info("pipeline.vulnerabilities_merged", count=len(absorbed))
+                if not quiet:
+                    log.info("pipeline.vulnerabilities_merged", count=len(absorbed))
         repository.add_aliases(vulnerability_id, keys)
 
         activity_at = activity_time(record) or now
