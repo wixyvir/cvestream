@@ -64,6 +64,7 @@ def test_endpoint_defaults() -> None:
     assert endpoint.min_cvss is None
     assert endpoint.require_score is False
     assert endpoint.group_by_product is False
+    assert endpoint.cert_eu_early_warning is False
     assert endpoint.products == []
 
 
@@ -204,6 +205,11 @@ def test_group_by_product_maps_to_the_domain() -> None:
     assert domain.rules == Rules(group_by_product=True)
 
 
+def test_cert_eu_early_warning_maps_to_the_domain() -> None:
+    domain = _only_endpoint(cert_eu_early_warning=True).to_domain()
+    assert domain.rules == Rules(cert_eu_early_warning=True)
+
+
 def test_repr_hides_token() -> None:
     endpoint = _only_endpoint()
     assert TOKEN_A not in repr(endpoint)
@@ -235,6 +241,14 @@ def test_repr_hides_token() -> None:
         (_document(_endpoint(require_score=1)), "endpoints.0.require_score"),
         (_document(_endpoint(group_by_product="yes")), "endpoints.0.group_by_product"),
         (_document(_endpoint(group_by_product=1)), "endpoints.0.group_by_product"),
+        (
+            _document(_endpoint(cert_eu_early_warning="yes")),
+            "endpoints.0.cert_eu_early_warning",
+        ),
+        (
+            _document(_endpoint(cert_eu_early_warning=1)),
+            "endpoints.0.cert_eu_early_warning",
+        ),
         (_document(_endpoint(name="  ")), "endpoints.0.name"),
         (
             _document(_endpoint(products=[{"name": "a", "aliases": ["  "]}])),
@@ -305,6 +319,8 @@ def test_repr_hides_token() -> None:
         "require-score-int",
         "group-by-product-string",
         "group-by-product-int",
+        "early-warning-string",
+        "early-warning-int",
         "blank-endpoint-name",
         "blank-alias",
         "blank-exclude",

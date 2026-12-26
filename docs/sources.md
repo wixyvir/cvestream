@@ -231,8 +231,20 @@ field); the feed items link to the advisory page and credit the source as
   becoming the display ID (`2025-029` sorts before `CERT-EU-SA2025-029`). When a
   revision adds CVE IDs, they become new records and the advisory is published
   again, once per CVE: at most one extra item per advisory. Recall over volume.
-- **Scores and KEV.** CERT-EU has no score field, so `scores` is empty (unknown,
-  never `0`); a CVSS number written in the prose is ignored. No KEV data.
+- **Scores and KEV.** CERT-EU has no score field. When the advisory text states a
+  score for a CVE ("The vulnerability **CVE-2026-110264**, with a CVSS score of
+  10, ..."), that CVE's record carries it as a `cert_eu` score with an unknown CVSS
+  version (`10.0 (CVSS unknown, cert_eu)` in the item). The score is taken only
+  from a sentence or bullet that names exactly one CVE and states exactly one
+  well-formed score, and only when every such sentence agrees. "Well-formed"
+  means at most one decimal and no decimal comma, range or second number after
+  it ("9,8", "7.5-9.8", "7.5 to 9.8" and "10.04" state no score), and a stated
+  `0` states no score either, like EUVD's version-less `0.0`. Otherwise, or
+  when the number is outside 0 to 10, `scores` stays empty (unknown, never
+  `0`). Conflicting stated scores across advisories are kept per record: the
+  highest score of all sources drives the band (FR-24), so a later EUVD score
+  can raise it but never lower it. 3 of the 4 advisories recorded in
+  `tests/fixtures/cert_eu/` state a score. No KEV data.
 - **Description, title, references.** The description is the JSON `description`
   (plain text whose only markup is `<br>`, turned into line breaks). The title is
   the JSON `title`. References are the `<https://...>` links of the `# References`
@@ -314,6 +326,12 @@ field); the feed items link to the advisory page and credit the source as
     can still match an endpoint on a word that is not the product (recall over
     precision). Commentary after a list is dropped, which removes the most
     common case.
+  - The stated score is read from prose. A sentence that names one CVE but states
+    the score of another would misattribute it: a CVE named after the phrase, a
+    CVE hidden in `_`/`*` emphasis, or a second CVE on a hard-wrapped
+    continuation line all count as named. None of the recorded advisories does
+    this, a sentence naming two CVEs is ignored, and the residual risk is
+    accepted (review decision on wixyvir/cvestream#61).
 - **Disabling.** `sources.cert_eu.enabled: false` (or
   `CVESTREAM_SOURCES__CERT_EU__ENABLED=false`) turns the source off; the interval
   (default 15 minutes, at most 60) is `sources.cert_eu.interval`.

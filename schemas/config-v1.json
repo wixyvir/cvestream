@@ -56,6 +56,12 @@
           "title": "Group By Product",
           "type": "boolean"
         },
+        "cert_eu_early_warning": {
+          "default": false,
+          "description": "Exempt vulnerabilities that carry a CERT-EU advisory from require_score, so CERT-EU's early warnings arrive before any source scores them; product matching and min_cvss still apply. No effect without require_score.",
+          "title": "Cert Eu Early Warning",
+          "type": "boolean"
+        },
         "token": {
           "description": "Secret that gives access to the feed, unique across endpoints: 32 to 128 URL-safe characters (A-Z a-z 0-9 _ -).",
           "pattern": "^[A-Za-z0-9_-]{32,128}$",
