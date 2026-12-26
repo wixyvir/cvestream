@@ -268,7 +268,10 @@ def _facts(entry: FeedEntry) -> str:
     # The impact code from the stored decision; left out on older rows (`None`)
     # and when the decision found no code (`none` shows no code).
     if entry.impact is not None and entry.impact.code is not None:
-        facts += f"{dot}{entry.impact.code.value}"
+        code_text = entry.impact.code.value
+        if entry.impact.source is ImpactSource.LLM:
+            code_text += " (AI)"
+        facts += f"{dot}{code_text}"
     facts += f"{dot}{cvss}{dot}exploited: {exploited}{dot}published {published}"
     # Left out when it falls on the same UTC day as `published` (comparing the
     # rendered days also drops `updated unknown` when both are unknown).
@@ -418,9 +421,9 @@ def _provenance_code_part(impact: Classification) -> str:
         return f"KEV {impact.evidence}"
     if impact.source is ImpactSource.KEV_NAME:
         return "KEV name"
-    # `llm` (story 6.3) is never produced here and has no agreed format yet;
-    # it falls through to `none` and story 6.3 adds its own (model + prompt
-    # version).
+    if impact.source is ImpactSource.LLM:
+        # Story 6.3: the evidence is "<model> v<prompt_version>".
+        return f"AI ({impact.evidence})" if impact.evidence else "AI"
     return "none"
 
 
@@ -429,8 +432,9 @@ def _provenance(entry: FeedEntry, cut: str | None) -> str | None:
 
     The code part comes from the stored values only; the text part names the
     source of the description shown at render time and whether it was cut
-    (story 6.2, open question 6: render-time source name). `None` on rows
-    older than the impact columns.
+    (story 6.2, open question 6: render-time source name). When an AI summary
+    is shown (story 6.3), the text part names the model and prompt version
+    instead. `None` on rows older than the impact columns.
     """
     if entry.impact is None:
         return None
@@ -439,6 +443,10 @@ def _provenance(entry: FeedEntry, cut: str | None) -> str | None:
     vulnerability = entry.vulnerability
     if not _shown_description(vulnerability):
         text = f"code {code_part}"
+    elif entry.summary is not None:
+        # AI summary shown (story 6.3): name the model and prompt version.
+        ai_ref = f"{entry.summary.model} v{entry.summary.prompt_version}"
+        text = f"code {code_part}{dot}text {ai_ref}, AI summary"
     else:
         source = vulnerability.descriptions[0].source
         name = _SOURCE_NAMES.get(source, source)
@@ -529,19 +537,29 @@ def _description(entry: FeedEntry, records: Sequence[RecordRef], max_chars: int)
     # when the vulnerability is known-exploited.
     if vulnerability.is_known_exploited:
         ids_lines.append(_field("Known exploited", _h(_kev(vulnerability))))
+
+    # Story 6.3: when an accepted AI summary is present, it replaces the
+    # description in the first <p> and the full description always follows.
+    has_ai_summary = entry.summary is not None
+    if has_ai_summary:
+        first_p_lines = [
+            _h(_facts(entry)),
+            _field("Matched", _h(_matched(entry))),
+            _field("Summary (AI)", _h(entry.summary.text)),
+        ]
+    else:
+        first_p_lines = [
+            _h(_facts(entry)),
+            _field("Matched", _h(_matched(entry))),
+            _field("Description", _h(cut if cut is not None else shown)),
+        ]
     blocks = [
-        "<p>"
-        + "<br/>\n".join(
-            [
-                _h(_facts(entry)),
-                _field("Matched", _h(_matched(entry))),
-                _field("Description", _h(cut if cut is not None else shown)),
-            ]
-        )
-        + "</p>",
+        "<p>" + "<br/>\n".join(first_p_lines) + "</p>",
         f"<p>{_field('Affected', _h(_affected(vulnerability)))}</p>",
     ]
-    if cut is not None:
+    # Story 6.3: with an AI summary, the full description always follows
+    # Affected: (whatever its length). Without one, only when cut (story 6.2).
+    if has_ai_summary or cut is not None:
         blocks.append(f"<p>{_field('Full description', _h(shown))}</p>")
     blocks += [
         "<p>" + "<br/>\n".join(ids_lines) + "</p>",
