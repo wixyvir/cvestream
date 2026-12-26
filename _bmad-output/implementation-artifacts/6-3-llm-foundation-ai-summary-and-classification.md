@@ -102,10 +102,10 @@ so that most items say what they lead to in plain words.
   - [x] 5.2 Repository methods, `merge_vulnerabilities()`, `State.preview()`.
   - [x] 5.3 Tests; head revision `0005` → `0006` in `tests/unit/state/test_db.py` and `tests/unit/cli/test_db.py`. Commit `feat(story-6.3): store LLM verdicts`.
 
-- [ ] **Task 6: Pipeline (AC: 1, 5, 7, 8, 10, 11, 14, 15)**
+- [x] **Task 6: Pipeline (AC: 1, 5, 7, 8, 10, 11, 14, 15)**
   - [x] 6.1 `pipeline/enrich.py`: the port, the policy, the request builder and the resolver. (Commit `feat(story-6.3): add the enrichment port and policy types`)
-  - [x] 6.2 Split `run()` into plan and write. **Done as its own commit, with every existing test green and unmodified:** `refactor(story-6.3): split a pipeline run into plan and write`. The preview pass itself is not yet wired.
-  - [ ] 6.3 Commit `feat(story-6.3): enrich decisions before the run's transaction`. (Preview pass + enrichment wiring — remaining.)
+  - [x] 6.2 Split `run()` into plan and write. **Done as its own commit, with every existing test green and unmodified:** `refactor(story-6.3): split a pipeline run into plan and write`.
+  - [x] 6.3 Commit `feat(story-6.3): enrich decisions before the run's transaction`. Preview pass + enrichment wiring done: `state.preview()` → build requests → call Enricher → real transaction applies answers, stores verdicts, references from publications. LLM counters in RunResult and cycle.summary.
 
 - [ ] **Task 7: App wiring (AC: 6, 8)**
   - [ ] 7.1 `app/enricher.py`; wiring in `_start()` and `poll_once()`.
