@@ -561,7 +561,7 @@ def test_publications_since_refuses_an_unknown_stored_impact(state: State) -> No
                 published_at=NOW,
             )
         )
-        with pytest.raises(schema.StateError, match="unknown impact code"):
+        with pytest.raises(schema.StateError, match="unknown impact code or source"):
             repo.publications_since(["e"], NOW)
 
 
@@ -585,5 +585,5 @@ def test_publications_since_refuses_an_unknown_stored_code(state: State) -> None
                 published_at=NOW,
             )
         )
-        with pytest.raises(schema.StateError, match="unknown impact code"):
+        with pytest.raises(schema.StateError, match="unknown impact code or source"):
             repo.publications_since(["e"], NOW)

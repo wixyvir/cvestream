@@ -44,7 +44,9 @@ def _impact_of(
             evidence,
         )
     except ValueError:
-        raise StateError("stored publication names an unknown impact code") from None
+        raise StateError(
+            "stored publication names an unknown impact code or source"
+        ) from None
 
 
 def _upsert(
