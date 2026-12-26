@@ -13,6 +13,7 @@ Synchronous code only; the daemon calls it through `asyncio.to_thread`.
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from datetime import datetime
 from types import MappingProxyType
 
 import structlog
@@ -24,6 +25,7 @@ from cvestream.config.provider import (
     ConfigUnavailableError,
     ConfigValidationError,
 )
+from cvestream.domain.endpoint import Endpoint
 from cvestream.domain.matcher import DropReason, match_outcome
 from cvestream.domain.model import Vulnerability
 from cvestream.domain.publication import (
@@ -33,7 +35,12 @@ from cvestream.domain.publication import (
     decide,
     group_decisions,
 )
-from cvestream.pipeline.correlate import build_vulnerability, correlate, normalize_all
+from cvestream.pipeline.correlate import (
+    CorrelationResult,
+    build_vulnerability,
+    correlate,
+    normalize_all,
+)
 from cvestream.pipeline.render import (
     FeedEntry,
     RenderedFeed,
@@ -46,7 +53,7 @@ from cvestream.pipeline.summary import log_summary, summarize
 from cvestream.settings import DEFAULT_DESCRIPTION_MAX_CHARS
 from cvestream.sources.base import FetchResult
 from cvestream.state.db import State
-from cvestream.state.repository import StoredFeed
+from cvestream.state.repository import Repository, StoredFeed
 
 log = structlog.get_logger()
 
@@ -122,6 +129,159 @@ def load_feeds(state: State) -> dict[str, RenderedFeed]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class _PlannedDecision:
+    """One accepted decision with its grouping, from the planning pass."""
+
+    vulnerability_id: int
+    decision: PublicationDecision
+    group_guid: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class _Plan:
+    """The result of the planning pass: what would be published and why."""
+
+    correlation: CorrelationResult
+    vulnerabilities: dict[int, Vulnerability]
+    endpoints: list[Endpoint]
+    planned: dict[str, list[_PlannedDecision]]  # endpoint_id -> decisions
+    held_back: dict[str, int]
+    description: dict[str, int]
+
+
+def _plan(
+    repository: Repository,
+    snapshot: ConfigSnapshot,
+    batches: Sequence[SourceBatch],
+    now: datetime,
+    description_max_chars: int,
+    *,
+    quiet: bool = False,
+) -> _Plan:
+    """The planning pass: correlate, match, decide, group. No publication rows.
+
+    Runs inside whatever transaction the caller opened (the real one, or the
+    preview pass which always rolls back). When `quiet` is true, the
+    `publish.skipped`, `publish.grouped` and `pipeline.vulnerabilities_merged`
+    events are not logged (the preview pass must not double-log them).
+    """
+    repo = repository
+    correlation = correlate(
+        repo,
+        (record for batch in batches for record in batch.result.records),
+        now,
+    )
+    for batch in batches:
+        # No cursor from the adapter (KEV catalogues): leave it untouched.
+        if batch.result.next_cursor is not None:
+            repo.set_cursor(batch.source, batch.result.next_cursor, now)
+
+    endpoints = [e for e in snapshot.endpoints if e.enabled]
+    # Read before any decision: an endpoint whose first publications happen
+    # in this run is a backfill for the whole run.
+    with_history = repo.endpoints_with_publications(e.id for e in endpoints)
+    recent = repo.filter_active_since(correlation.touched, now - PUBLICATION_WINDOW)
+    needs_backfill = any(e.id not in with_history for e in endpoints)
+    backfill = repo.active_since(now - BACKFILL_WINDOW) if needs_backfill else []
+    wanted = sorted({*recent, *backfill})
+    vulnerabilities: dict[int, Vulnerability] = {
+        vulnerability_id: build_vulnerability(normalize_all(records))
+        for vulnerability_id, records in repo.load_records(wanted).items()
+    }
+    history = repo.publication_history(
+        [e.id for e in endpoints], vulnerabilities.keys()
+    )
+    held_back = {e.id: 0 for e in endpoints if e.rules.require_score}
+    description = {"verbatim": 0, "truncated": 0}
+    planned: dict[str, list[_PlannedDecision]] = {}
+    for endpoint in endpoints:
+        candidates = recent if endpoint.id in with_history else backfill
+        # Decide and check every candidate first, then write: grouping
+        # (story 5.2) needs the whole run's accepted decisions of this
+        # endpoint before any row is written, all in this one transaction.
+        accepted: list[tuple[int, PublicationDecision]] = []
+        run_guids: set[str] = set()
+        for vulnerability_id in sorted(candidates):
+            vulnerability = vulnerabilities[vulnerability_id]
+            outcome = match_outcome(vulnerability, endpoint)
+            if isinstance(outcome, DropReason):
+                # Already published on this endpoint: the rule holds nothing
+                # back (`decide()` would not republish it anyway).
+                if outcome is DropReason.REQUIRE_SCORE and not history.get(
+                    (endpoint.id, vulnerability_id)
+                ):
+                    held_back[endpoint.id] += 1
+                continue
+            decision = decide(
+                outcome,
+                vulnerability,
+                history.get((endpoint.id, vulnerability_id), []),
+                now,
+            )
+            if decision is None:
+                continue
+            # Safety net: `decide()` checks the GUID against the history of
+            # this vulnerability only. Two vulnerabilities sharing an
+            # advisory-only primary ID build the same GUID, and inserting it
+            # twice would roll back this run and every next one. Skip it,
+            # whether the GUID is already stored or accepted earlier in
+            # this run (rows are written below, after the grouping).
+            if (
+                repo.publication_guid_exists(decision.guid)
+                or decision.guid in run_guids
+            ):
+                if not quiet:
+                    log.warning(
+                        "publish.skipped",
+                        reason="guid_collision",
+                        endpoint_id=decision.endpoint_id,
+                        vuln_id=decision.primary_id,
+                        kind=decision.kind,
+                    )
+                continue
+            run_guids.add(decision.guid)
+            accepted.append((vulnerability_id, decision))
+        group_of: dict[str, str] = {}
+        if endpoint.rules.group_by_product:
+            for group in group_decisions([d for _, d in accepted]):
+                for member in group.members:
+                    group_of[member.guid] = group.guid
+                if not quiet:
+                    log.info(
+                        "publish.grouped",
+                        endpoint_id=group.endpoint_id,
+                        family=group.family,
+                        count=len(group.members),
+                        part=group.part,
+                        parts=group.parts,
+                        group_guid=group.guid,
+                    )
+        endpoint_planned: list[_PlannedDecision] = []
+        for vulnerability_id, decision in accepted:
+            group_guid = group_of.get(decision.guid)
+            endpoint_planned.append(
+                _PlannedDecision(vulnerability_id, decision, group_guid)
+            )
+            # Counted only for decisions rendered as single items, and only
+            # when there is a description (story 6.2, AC 10).
+            if group_guid is None:
+                mode = description_mode(
+                    vulnerabilities[vulnerability_id], description_max_chars
+                )
+                if mode is not None:
+                    description[mode] += 1
+        planned[endpoint.id] = endpoint_planned
+    return _Plan(
+        correlation=correlation,
+        vulnerabilities=vulnerabilities,
+        endpoints=endpoints,
+        planned=planned,
+        held_back=held_back,
+        description=description,
+    )
+
+
 def run(
     state: State,
     snapshot: ConfigSnapshot,
@@ -135,119 +295,33 @@ def run(
     now = clock.now()
     decided: list[PublicationDecision] = []
     feeds: dict[str, RenderedFeed] = {}
-    description = {"verbatim": 0, "truncated": 0}
     with state.transaction() as repository:
-        correlation = correlate(
-            repository,
-            (record for batch in batches for record in batch.result.records),
-            now,
+        plan = _plan(
+            repository, snapshot, batches, now, description_max_chars, quiet=False
         )
-        for batch in batches:
-            # No cursor from the adapter (KEV catalogues): leave it untouched.
-            if batch.result.next_cursor is not None:
-                repository.set_cursor(batch.source, batch.result.next_cursor, now)
+        correlation = plan.correlation
+        vulnerabilities = plan.vulnerabilities
+        endpoints = plan.endpoints
+        held_back = plan.held_back
+        description = plan.description
 
-        endpoints = [e for e in snapshot.endpoints if e.enabled]
-        # Read before any decision: an endpoint whose first publications happen
-        # in this run is a backfill for the whole run.
-        with_history = repository.endpoints_with_publications(e.id for e in endpoints)
-        recent = repository.filter_active_since(
-            correlation.touched, now - PUBLICATION_WINDOW
-        )
-        needs_backfill = any(e.id not in with_history for e in endpoints)
-        backfill = (
-            repository.active_since(now - BACKFILL_WINDOW) if needs_backfill else []
-        )
-        wanted = sorted({*recent, *backfill})
-        vulnerabilities: dict[int, Vulnerability] = {
-            vulnerability_id: build_vulnerability(normalize_all(records))
-            for vulnerability_id, records in repository.load_records(wanted).items()
-        }
-        history = repository.publication_history(
-            [e.id for e in endpoints], vulnerabilities.keys()
-        )
-        held_back = {e.id: 0 for e in endpoints if e.rules.require_score}
+        # Write phase: add publications, render feeds, save to feed_cache.
         for endpoint in endpoints:
-            candidates = recent if endpoint.id in with_history else backfill
-            # Decide and check every candidate first, then write: grouping
-            # (story 5.2) needs the whole run's accepted decisions of this
-            # endpoint before any row is written, all in this one transaction.
-            accepted: list[tuple[int, PublicationDecision]] = []
-            run_guids: set[str] = set()
-            for vulnerability_id in sorted(candidates):
-                vulnerability = vulnerabilities[vulnerability_id]
-                outcome = match_outcome(vulnerability, endpoint)
-                if isinstance(outcome, DropReason):
-                    # Already published on this endpoint: the rule holds nothing
-                    # back (`decide()` would not republish it anyway).
-                    if outcome is DropReason.REQUIRE_SCORE and not history.get(
-                        (endpoint.id, vulnerability_id)
-                    ):
-                        held_back[endpoint.id] += 1
-                    continue
-                decision = decide(
-                    outcome,
-                    vulnerability,
-                    history.get((endpoint.id, vulnerability_id), []),
-                    now,
-                )
-                if decision is None:
-                    continue
-                # Safety net: `decide()` checks the GUID against the history of
-                # this vulnerability only. Two vulnerabilities sharing an
-                # advisory-only primary ID build the same GUID, and inserting it
-                # twice would roll back this run and every next one. Skip it,
-                # whether the GUID is already stored or accepted earlier in
-                # this run (rows are written below, after the grouping).
-                if (
-                    repository.publication_guid_exists(decision.guid)
-                    or decision.guid in run_guids
-                ):
-                    log.warning(
-                        "publish.skipped",
-                        reason="guid_collision",
-                        endpoint_id=decision.endpoint_id,
-                        vuln_id=decision.primary_id,
-                        kind=decision.kind,
-                    )
-                    continue
-                run_guids.add(decision.guid)
-                accepted.append((vulnerability_id, decision))
-            group_of: dict[str, str] = {}
-            if endpoint.rules.group_by_product:
-                for group in group_decisions([d for _, d in accepted]):
-                    for member in group.members:
-                        group_of[member.guid] = group.guid
-                    log.info(
-                        "publish.grouped",
-                        endpoint_id=group.endpoint_id,
-                        family=group.family,
-                        count=len(group.members),
-                        part=group.part,
-                        parts=group.parts,
-                        group_guid=group.guid,
-                    )
-            for vulnerability_id, decision in accepted:
-                group_guid = group_of.get(decision.guid)
+            for planned_decision in plan.planned.get(endpoint.id, []):
                 repository.add_publication(
-                    vulnerability_id, decision, now, group_guid=group_guid
+                    planned_decision.vulnerability_id,
+                    planned_decision.decision,
+                    now,
+                    group_guid=planned_decision.group_guid,
                 )
-                decided.append(decision)
-                # Counted only for decisions rendered as single items, and only
-                # when there is a description (story 6.2, AC 10).
-                if group_guid is None:
-                    mode = description_mode(
-                        vulnerabilities[vulnerability_id], description_max_chars
-                    )
-                    if mode is not None:
-                        description[mode] += 1
+                decided.append(planned_decision.decision)
                 fields: dict[str, object] = {
-                    "endpoint_id": decision.endpoint_id,
-                    "vuln_id": decision.primary_id,
-                    "kind": decision.kind,
+                    "endpoint_id": planned_decision.decision.endpoint_id,
+                    "vuln_id": planned_decision.decision.primary_id,
+                    "kind": planned_decision.decision.kind,
                 }
-                if group_guid is not None:
-                    fields["group_guid"] = group_guid
+                if planned_decision.group_guid is not None:
+                    fields["group_guid"] = planned_decision.group_guid
                 log.info("publish.decided", **fields)
 
         # Every enabled endpoint is rendered at every run: the 14-day window
