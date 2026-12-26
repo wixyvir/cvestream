@@ -170,6 +170,9 @@ class ProductEntryConfig(BaseModel):
         if isinstance(value, bool):
             msg = "must be a quoted string (YAML reads off as false)"
             raise ValueError(msg)
+        if isinstance(value, str):
+            # Strict mode wants the enum instance, not the raw string.
+            return SummaryMode(value)
         return value
 
     @model_validator(mode="after")
