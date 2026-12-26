@@ -108,53 +108,73 @@ class LoopEnricher:
 
         async def _one(request: EnrichmentRequest) -> None:
             nonlocal calls, failures
-            async with semaphore:
-                if self._stop.is_set() or time.monotonic() > phase_deadline:
-                    return
-                calls += 1
-                spec = TASKS[request.task]
-                try:
-                    async with asyncio.timeout(self._timeout):
-                        content = await self._client.complete(
-                            request.task,
-                            spec.system_prompt,
-                            request.text,
-                        )
-                    answer = spec.validate(content)
-                    answers[(request.task, request.input_hash)] = answer
-                    if not answer.is_accepted:
+            started = False
+            try:
+                async with semaphore:
+                    if self._stop.is_set() or time.monotonic() > phase_deadline:
+                        return
+                    started = True
+                    calls += 1
+                    spec = TASKS[request.task]
+                    try:
+                        async with asyncio.timeout(self._timeout):
+                            content = await self._client.complete(
+                                request.task,
+                                spec.system_prompt,
+                                request.text,
+                            )
+                        answer = spec.validate(content)
+                        answers[(request.task, request.input_hash)] = answer
+                        if not answer.is_accepted:
+                            # Logged once, here, with the rule that matched.
+                            log.warning(
+                                "llm.rejected",
+                                task=request.task.value,
+                                reason=answer.rule or "content_rule",
+                            )
+                    except (TimeoutError, LlmError) as exc:
+                        failures += 1
                         log.warning(
-                            "llm.rejected",
+                            "llm.failed",
                             task=request.task.value,
-                            reason="content_rule",
+                            error_type=type(exc).__name__,
                         )
-                except (TimeoutError, LlmError) as exc:
+                    except Exception:
+                        failures += 1
+                        log.error(
+                            "llm.failed",
+                            task=request.task.value,
+                            error_type="UnexpectedError",
+                            exc_info=True,
+                        )
+            except asyncio.CancelledError:
+                # Cut by the phase cap or shutdown after it started: a
+                # failure, or a slow provider looks healthy in cycle.summary.
+                if started:
                     failures += 1
                     log.warning(
                         "llm.failed",
                         task=request.task.value,
-                        error_type=type(exc).__name__,
+                        error_type="CancelledError",
                     )
-                except Exception:
-                    failures += 1
-                    log.error(
-                        "llm.failed",
-                        task=request.task.value,
-                        error_type="UnexpectedError",
-                        exc_info=True,
-                    )
+                raise
 
         tasks = [asyncio.create_task(_one(r)) for r in requests]
-        # Wait for all, the phase timeout, or stop.
+        # Wait for the first of: every completion done, the phase timeout,
+        # or stop set. `stop_waiter` only finishes on shutdown, so it must
+        # not be in an ALL_COMPLETED wait: that would hold the phase until
+        # the cap even when every completion has already returned.
+        all_done = asyncio.gather(*tasks, return_exceptions=True)
         stop_waiter = asyncio.create_task(self._stop.wait())
-        _done, pending = await asyncio.wait(
-            {*tasks, stop_waiter},
+        await asyncio.wait(
+            {all_done, stop_waiter},
             timeout=max(0.0, phase_deadline - time.monotonic()),
-            return_when=asyncio.ALL_COMPLETED,
+            return_when=asyncio.FIRST_COMPLETED,
         )
-        # Cancel whatever is left (phase timeout or stop fired).
-        for task in pending:
-            task.cancel()
+        # Cancel whatever is still running (phase timeout or stop fired).
+        for task in tasks:
+            if not task.done():
+                task.cancel()
         stop_waiter.cancel()
-        await asyncio.gather(*pending, stop_waiter, return_exceptions=True)
+        await asyncio.gather(*tasks, stop_waiter, return_exceptions=True)
         return {"answers": answers, "calls": calls, "failures": failures}
