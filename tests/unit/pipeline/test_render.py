@@ -1515,6 +1515,15 @@ def test_description_mode() -> None:
     assert description_mode(_bare().vulnerability, 350) is None
 
 
+def test_a_whitespace_only_description_counts_as_no_description() -> None:
+    # review finding: it rendered "unknown", but was counted `verbatim` and
+    # attributed in the provenance line; it is no description at all
+    vulnerability = replace(_full_vulnerability(), descriptions=(_sourced("  \n\t  "),))
+    assert description_mode(vulnerability, 350) is None
+    lines = _lines(_entry(vulnerability=vulnerability, impact=NO_CODE))
+    assert lines[-1] == "Provenance: code none"
+
+
 def test_a_short_description_is_byte_identical_and_has_no_full_block() -> None:
     entry = _entry(impact=_KEV_CWE_RCE)
     body = _html(entry)

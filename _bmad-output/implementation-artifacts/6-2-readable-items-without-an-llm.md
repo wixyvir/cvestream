@@ -55,7 +55,7 @@ Built from the party-mode session of 2026-12-06, see `_bmad-output/planning-arti
 
 8. **Provenance line.** Given a single item whose row has a stored classification, when it is rendered, then its body ends with `<p><b>Provenance:</b> code <code part> · text <text part></p>`:
    - code part, from the stored values only: `KEV CWE-94` (`kev_cwe`, with the evidence), `KEV name` (`kev_name`), `none` (`none`);
-   - text part, from the description shown at render time: the source display name (`EUVD`, `EU KEV`, `CISA KEV`, `CERT-EU`, else the raw source name), then `, truncated` when AC 7 applied: `text EUVD` or `text EUVD, truncated`. With no description at all, the ` · text …` part is left out.
+   - text part, from the description shown at render time: the source display name (`EUVD`, `EU KEV`, `CISA KEV`, `CERT-EU`, else the raw source name), then `, truncated` when AC 7 applied: `text EUVD` or `text EUVD, truncated`. With no description at all — including one that collapses to nothing (whitespace only), which renders `unknown` — the ` · text …` part is left out.
 
    Rows from before the migration and group items carry no provenance line.
 
@@ -65,7 +65,7 @@ Built from the party-mode session of 2026-12-06, see `_bmad-output/planning-arti
 
 9. **Deterministic.** Given a feed rendered twice from the same state, when nothing changed, then the XML and the ETag are identical (also after the clock moves past midnight, as story 5.1's test does).
 
-10. **Counters.** Given a cycle, when `cycle.summary` is logged, then it has `classification: {"kev_cwe": n, "kev_name": n, "llm": 0, "none": n}` over every decision of the run (group members included; `llm` is always `0` until story 6.3) and `description: {"verbatim": n, "truncated": n}` over the run's decisions rendered as single items (group members and decisions without any description excluded). Every key is present, zeros included.
+10. **Counters.** Given a cycle, when `cycle.summary` is logged, then it has `classification: {"kev_cwe": n, "kev_name": n, "llm": 0, "none": n}` over every decision of the run (group members included; `llm` is always `0` until story 6.3) and `description: {"verbatim": n, "truncated": n}` over the run's decisions rendered as single items (group members and decisions without any description excluded; a description that collapses to nothing counts as no description). Every key is present, zeros included.
 
 11. **No re-post.** Given a state written by the previous version (KEV records without `cwes`, publications without impact columns), when the new version migrates and fetches the CISA KEV catalogue again, then no decision is produced for an already-published vulnerability, and `test_restart_no_repost.py` stays green.
 

@@ -361,13 +361,19 @@ def _affected(vulnerability: Vulnerability) -> str:
     return "; ".join(parts) if parts else UNKNOWN
 
 
+def _shown_description(vulnerability: Vulnerability) -> str:
+    """The description the reader sees, collapsed to one line; "" when none.
+
+    A description that collapses to nothing (whitespace only) counts as no
+    description, everywhere the shown text is measured (story 6.2).
+    """
+    if not vulnerability.descriptions:
+        return ""
+    return _one_line(vulnerability.descriptions[0].value)
+
+
 def _summary(vulnerability: Vulnerability) -> str:
-    text = (
-        _one_line(vulnerability.descriptions[0].value)
-        if vulnerability.descriptions
-        else ""
-    )
-    return text or UNKNOWN
+    return _shown_description(vulnerability) or UNKNOWN
 
 
 def cut_description(text: str, limit: int) -> str | None:
@@ -398,13 +404,10 @@ def description_mode(vulnerability: Vulnerability, max_chars: int) -> str | None
     Measured on the text the reader sees (`_summary`), so it and the renderer
     can never disagree.
     """
-    if not vulnerability.descriptions:
+    shown = _shown_description(vulnerability)
+    if not shown:
         return None
-    return (
-        "truncated"
-        if cut_description(_summary(vulnerability), max_chars) is not None
-        else "verbatim"
-    )
+    return "truncated" if cut_description(shown, max_chars) is not None else "verbatim"
 
 
 def _provenance_code_part(impact: Classification) -> str:
@@ -429,11 +432,11 @@ def _provenance(entry: FeedEntry, cut: str | None) -> str | None:
         return None
     dot = " \N{MIDDLE DOT} "
     code_part = _provenance_code_part(entry.impact)
-    descriptions = entry.vulnerability.descriptions
-    if not descriptions:
+    vulnerability = entry.vulnerability
+    if not _shown_description(vulnerability):
         text = f"code {code_part}"
     else:
-        source = descriptions[0].source
+        source = vulnerability.descriptions[0].source
         name = _SOURCE_NAMES.get(source, source)
         truncated = ", truncated" if cut is not None else ""
         text = f"code {code_part}{dot}text {name}{truncated}"
