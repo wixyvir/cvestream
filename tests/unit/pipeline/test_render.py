@@ -1,4 +1,5 @@
 import html
+import json
 import re
 import xml.etree.ElementTree as ET
 from dataclasses import replace
@@ -1492,15 +1493,17 @@ def test_cut_description_cases(text: str, limit: int, expected: str | None) -> N
 
 
 def test_cut_description_never_exceeds_the_limit() -> None:
-    sentence = (
-        "Reliance on obfuscation or encryption of Security-Relevant inputs without "
-        "integrity checking. This issue affects Apache Tomcat: from 11.0.0-M1 "
-        "through 11.0.27. Users are recommended to upgrade to version 11.0.29, "
-        "which fixes the issue. Note: Tomcat 11.0.28 was not released. "
+    # the recorded Tomcat fixture text (AC 7), collapsed as the renderer does
+    payload = json.loads(
+        (FIXTURES / "euvd" / "euvd_tomcat_five_affected_rows.json").read_bytes()
     )
-    text = sentence * 4  # longer than 400 chars
-    for limit in range(100, 401):
+    text = " ".join(payload["items"][0]["description"].split())
+    assert len(text) == 763
+    for limit in range(100, len(text) + 1):
         cut = cut_description(text, limit)
+        if limit >= len(text):
+            assert cut is None
+            continue
         assert cut is not None
         assert len(cut) <= limit
         assert cut.endswith("\N{HORIZONTAL ELLIPSIS}")
@@ -1527,11 +1530,15 @@ def test_a_whitespace_only_description_counts_as_no_description() -> None:
 def test_a_short_description_is_byte_identical_and_has_no_full_block() -> None:
     entry = _entry(impact=_KEV_CWE_RCE)
     body = _html(entry)
-    assert "<b>Description:</b> First description with lines" in body
+    # AC 6: the whole first <p> is pinned, so the Description: line inside it
+    # is byte-identical to the pre-6.2 output, not merely contained in the body
+    assert body.split("</p>")[0] + "</p>" == (
+        f"<p>high{DOT}RCE{DOT}CVSS 8.1{DOT}exploited: yes{DOT}published 2026-10-20"
+        f"{DOT}updated 2026-10-26<br/>\n"
+        "<b>Matched:</b> php, nodejs<br/>\n"
+        "<b>Description:</b> First description with lines</p>"
+    )
     assert "Full description:" not in body
-    # the provenance line still follows the facts line of the same <p>? no:
-    # it is its own last block
-    assert body.split("</p>")[0].count("<p>") == 1
     assert body.rstrip().endswith(
         "<b>Provenance:</b> code KEV CWE-94 \N{MIDDLE DOT} text EUVD</p>"
     )
