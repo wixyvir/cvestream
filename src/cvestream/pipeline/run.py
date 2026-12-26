@@ -10,6 +10,7 @@ The pipeline never retries and never catches: the next cycle is the retry.
 Synchronous code only; the daemon calls it through `asyncio.to_thread`.
 """
 
+import dataclasses
 import time
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
@@ -25,7 +26,9 @@ from cvestream.config.provider import (
     ConfigUnavailableError,
     ConfigValidationError,
 )
-from cvestream.domain.endpoint import Endpoint
+from cvestream.domain.classification import Classification, ImpactCode, ImpactSource
+from cvestream.domain.endpoint import Endpoint, SummaryMode
+from cvestream.domain.enrichment import Answer, LlmTask, input_hash
 from cvestream.domain.matcher import DropReason, match_outcome
 from cvestream.domain.model import Vulnerability
 from cvestream.domain.publication import (
@@ -40,6 +43,11 @@ from cvestream.pipeline.correlate import (
     build_vulnerability,
     correlate,
     normalize_all,
+)
+from cvestream.pipeline.enrich import (
+    Enrichment,
+    build_candidates,
+    build_requests,
 )
 from cvestream.pipeline.render import (
     FeedEntry,
@@ -85,6 +93,9 @@ class RunResult:
     # 6.2): `verbatim` / `truncated`, zeros included. Group members and
     # decisions without any description are not counted.
     description: Mapping[str, int]
+    # LLM enrichment counters (story 6.3): calls, cache_hits, failures,
+    # budget_exhausted. All zeros when the LLM is off.
+    llm: Mapping[str, int]
 
 
 @dataclass(frozen=True, slots=True)
@@ -282,6 +293,13 @@ def _plan(
     )
 
 
+def _shown_description(vulnerability: Vulnerability) -> str:
+    """The description the reader sees, collapsed to one line; "" when none."""
+    if not vulnerability.descriptions:
+        return ""
+    return " ".join(vulnerability.descriptions[0].value.split())
+
+
 def run(
     state: State,
     snapshot: ConfigSnapshot,
@@ -289,12 +307,80 @@ def run(
     clock: Clock,
     *,
     description_max_chars: int = DEFAULT_DESCRIPTION_MAX_CHARS,
+    enrichment: Enrichment | None = None,
 ) -> RunResult:
-    """Apply `batches` and decide what each enabled endpoint publishes now."""
+    """Apply `batches` and decide what each enabled endpoint publishes now.
+
+    When `enrichment` is set (LLM on), a preview pass runs the same planning
+    code in a transaction that is always rolled back, then the LLM calls happen
+    (no transaction open), then the real transaction applies the answers.
+    When `enrichment` is None (LLM off), nothing changes: no preview, no calls.
+    """
     started = time.monotonic()
     now = clock.now()
     decided: list[PublicationDecision] = []
     feeds: dict[str, RenderedFeed] = {}
+    llm_counters = {"calls": 0, "cache_hits": 0, "failures": 0, "budget_exhausted": 0}
+    run_answers: dict[tuple[LlmTask, str], Answer] = {}
+
+    # Preview pass: plan in a rolled-back transaction, then call the LLM.
+    if enrichment is not None:
+        with state.preview() as preview_repo:
+            preview_plan = _plan(
+                preview_repo, snapshot, batches, now, description_max_chars, quiet=True
+            )
+            # Build enrichment candidates from the preview plan.
+            planned_tuples: list[
+                tuple[
+                    int,
+                    PublicationDecision,
+                    str | None,
+                    Vulnerability,
+                    SummaryMode | None,
+                ]
+            ] = []
+            for endpoint in preview_plan.endpoints:
+                for pd in preview_plan.planned.get(endpoint.id, []):
+                    entry_summary: SummaryMode | None = None
+                    # Find the first matched entry's summary override.
+                    if pd.decision.products:
+                        first_product = pd.decision.products[0]
+                        for pe in endpoint.products:
+                            if pe.name == first_product:
+                                entry_summary = pe.summary
+                                break
+                    planned_tuples.append(
+                        (
+                            pd.vulnerability_id,
+                            pd.decision,
+                            pd.group_guid,
+                            preview_plan.vulnerabilities[pd.vulnerability_id],
+                            entry_summary,
+                        )
+                    )
+            candidates = build_candidates(
+                planned_tuples,
+                default_summary=enrichment.summary,
+                classify=enrichment.classify,
+                description_max_chars=description_max_chars,
+            )
+            requests = build_requests(
+                candidates,
+                default_summary=enrichment.summary,
+                classify=enrichment.classify,
+                description_max_chars=description_max_chars,
+                find_verdict=preview_repo.find_verdict,
+            )
+        # No transaction is open here: call the enricher.
+        if requests:
+            result = enrichment.enricher.enrich(requests)
+            run_answers = dict(result.answers)
+            llm_counters["calls"] = result.calls
+            llm_counters["failures"] = result.failures
+            llm_counters["budget_exhausted"] = result.budget_exhausted
+            if result.budget_exhausted > 0:
+                log.warning("llm.budget_exhausted", count=result.budget_exhausted)
+
     with state.transaction() as repository:
         plan = _plan(
             repository, snapshot, batches, now, description_max_chars, quiet=False
@@ -305,20 +391,140 @@ def run(
         held_back = plan.held_back
         description = plan.description
 
-        # Write phase: add publications, render feeds, save to feed_cache.
+        # Write phase: apply enrichment, add publications, render feeds.
         for endpoint in endpoints:
             for planned_decision in plan.planned.get(endpoint.id, []):
+                decision = planned_decision.decision
+                vulnerability = vulnerabilities[planned_decision.vulnerability_id]
+                summary_verdict_id: int | None = None
+                impact_verdict_id: int | None = None
+
+                # Apply enrichment answers (LLM on only).
+                if enrichment is not None and planned_decision.group_guid is None:
+                    shown = _shown_description(vulnerability)
+                    if shown:
+                        ih = input_hash(shown)
+                        # Classify: replace the impact code when accepted.
+                        if enrichment.classify and decision.impact.code is None:
+                            verdict = repository.find_verdict(
+                                planned_decision.vulnerability_id, LlmTask.CLASSIFY, ih
+                            )
+                            answer = run_answers.get((LlmTask.CLASSIFY, ih))
+                            if verdict is not None:
+                                impact_verdict_id = verdict.id
+                                if verdict.is_accepted and verdict.output is not None:
+                                    try:
+                                        code = ImpactCode(verdict.output)
+                                        evidence = (
+                                            f"{verdict.model} v{verdict.prompt_version}"
+                                        )
+                                        decision = dataclasses.replace(
+                                            decision,
+                                            impact=Classification(
+                                                code,
+                                                ImpactSource.LLM,
+                                                evidence,
+                                            ),
+                                        )
+                                        llm_counters["cache_hits"] += 1
+                                    except ValueError:
+                                        pass
+                                elif verdict.is_accepted:
+                                    llm_counters["cache_hits"] += 1
+                            elif answer is not None:
+                                if answer.is_accepted and answer.output is not None:
+                                    try:
+                                        code = ImpactCode(answer.output)
+                                        decision = dataclasses.replace(
+                                            decision,
+                                            impact=Classification(
+                                                code,
+                                                ImpactSource.LLM,
+                                                f"{enrichment.enricher.model} "
+                                                f"v{enrichment.enricher.prompt_version(LlmTask.CLASSIFY)}",
+                                            ),
+                                        )
+                                    except ValueError:
+                                        log.warning(
+                                            "llm.rejected",
+                                            task=LlmTask.CLASSIFY.value,
+                                            reason="unknown_code",
+                                        )
+                                # Store the verdict (accepted or rejected).
+                                impact_verdict_id = repository.add_verdict(
+                                    planned_decision.vulnerability_id,
+                                    LlmTask.CLASSIFY,
+                                    ih,
+                                    enrichment.enricher.prompt_version(
+                                        LlmTask.CLASSIFY
+                                    ),
+                                    enrichment.enricher.model,
+                                    answer.output,
+                                    answer.is_accepted,
+                                    now,
+                                )
+                                if not answer.is_accepted:
+                                    log.warning(
+                                        "llm.rejected",
+                                        task=LlmTask.CLASSIFY.value,
+                                        reason="content_rule",
+                                    )
+
+                        # Summary: store the verdict for rendering (Task 8).
+                        entry_summary: SummaryMode | None = None
+                        if decision.products:
+                            for pe in endpoint.products:
+                                if pe.name == decision.products[0]:
+                                    entry_summary = pe.summary
+                                    break
+                        mode = (
+                            entry_summary
+                            if entry_summary is not None
+                            else enrichment.summary
+                        )
+                        needs_summary = mode is SummaryMode.ALWAYS or (
+                            mode is SummaryMode.ON_OVERFLOW
+                            and len(shown) > description_max_chars
+                        )
+                        if mode is not SummaryMode.OFF and needs_summary:
+                            verdict = repository.find_verdict(
+                                planned_decision.vulnerability_id, LlmTask.SUMMARY, ih
+                            )
+                            answer = run_answers.get((LlmTask.SUMMARY, ih))
+                            if verdict is not None:
+                                summary_verdict_id = verdict.id
+                                llm_counters["cache_hits"] += 1
+                            elif answer is not None:
+                                summary_verdict_id = repository.add_verdict(
+                                    planned_decision.vulnerability_id,
+                                    LlmTask.SUMMARY,
+                                    ih,
+                                    enrichment.enricher.prompt_version(LlmTask.SUMMARY),
+                                    enrichment.enricher.model,
+                                    answer.output,
+                                    answer.is_accepted,
+                                    now,
+                                )
+                                if not answer.is_accepted:
+                                    log.warning(
+                                        "llm.rejected",
+                                        task=LlmTask.SUMMARY.value,
+                                        reason="content_rule",
+                                    )
+
                 repository.add_publication(
                     planned_decision.vulnerability_id,
-                    planned_decision.decision,
+                    decision,
                     now,
                     group_guid=planned_decision.group_guid,
+                    summary_verdict_id=summary_verdict_id,
+                    impact_verdict_id=impact_verdict_id,
                 )
-                decided.append(planned_decision.decision)
+                decided.append(decision)
                 fields: dict[str, object] = {
-                    "endpoint_id": planned_decision.decision.endpoint_id,
-                    "vuln_id": planned_decision.decision.primary_id,
-                    "kind": planned_decision.decision.kind,
+                    "endpoint_id": decision.endpoint_id,
+                    "vuln_id": decision.primary_id,
+                    "kind": decision.kind,
                 }
                 if planned_decision.group_guid is not None:
                     fields["group_guid"] = planned_decision.group_guid
@@ -352,6 +558,7 @@ def run(
                     is_fresh=p.is_fresh,
                     group_guid=p.group_guid,
                     impact=p.impact,
+                    summary=p.summary,
                 )
                 for p in publications.get(endpoint.id, [])
             ]
@@ -385,6 +592,7 @@ def run(
         feeds=MappingProxyType(feeds),
         held_back=MappingProxyType(held_back),
         description=MappingProxyType(description),
+        llm=MappingProxyType(llm_counters),
     )
     log.info(
         "pipeline.completed",
@@ -426,6 +634,7 @@ def cycle(
     clock: Clock,
     *,
     description_max_chars: int = DEFAULT_DESCRIPTION_MAX_CHARS,
+    enrichment: Enrichment | None = None,
 ) -> CycleResult:
     """One pipeline cycle: reload the config, run, log `cycle.summary`."""
     started = time.monotonic()
@@ -434,7 +643,12 @@ def cycle(
         SourceBatch(o.source, o.result) for o in outcomes if o.result is not None
     ]
     result = run(
-        state, snapshot, batches, clock, description_max_chars=description_max_chars
+        state,
+        snapshot,
+        batches,
+        clock,
+        description_max_chars=description_max_chars,
+        enrichment=enrichment,
     )
     duration_ms = round((time.monotonic() - started) * 1000)
     log_summary(summarize(outcomes, snapshot, result, duration_ms))

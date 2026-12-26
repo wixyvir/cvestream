@@ -61,6 +61,7 @@ from cvestream.domain.publication import (
 )
 from cvestream.domain.severity import Band, band_of, max_score
 from cvestream.settings import DEFAULT_DESCRIPTION_MAX_CHARS
+from cvestream.state.repository import StoredSummary
 
 # RSS 2.0 requires a channel link; the daemon does not know its public base URL.
 CHANNEL_LINK = "https://github.com/wixyvir/cvestream"
@@ -122,6 +123,8 @@ class FeedEntry:
     # The impact code decided at decision time (story 6.2); `None` on rows
     # older than the impact columns.
     impact: Classification | None = None
+    # The accepted AI summary (story 6.3); `None` when not used.
+    summary: StoredSummary | None = None
 
 
 @dataclass(frozen=True, slots=True)
