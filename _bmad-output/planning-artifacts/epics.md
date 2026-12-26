@@ -48,7 +48,7 @@ This document provides the complete epic and story breakdown for cvestream, deco
 - FR-25: Recall wins over volume: rules let through what they cannot rule out; the only judgment-based drop is the opt-in LLM context filter (FR-34), never for known-exploited vulnerabilities, always recorded.
 - FR-26: A vulnerability that first matches an endpoint after late data arrives is published as new on that endpoint.
 - FR-27: Opt-in per endpoint: a burst of 3 or more items of the same matched product and kind family in one cycle becomes one feed item (at most 5 members, most severe first); known-exploited vulnerabilities are never grouped.
-- FR-28: Impact code from a closed list on the facts line: KEV CWE → KEV name → LLM `(AI)` → none; fixed at decision time.
+- FR-28: Impact code from a closed list on the facts line: KEV CWE and KEV name candidates pooled, most severe wins → LLM `(AI)` → none; fixed at decision time.
 - FR-29: CERT-EU's stated per-CVE CVSS score counts as a score; per-endpoint opt-in exempts CERT-EU-carried vulnerabilities from `require_score`.
 - FR-30: Descriptions over the configured limit are cut at a sentence boundary, full text further down.
 - FR-31: Provenance line at the end of each item; its code part fixed at decision time.
@@ -785,11 +785,11 @@ so that I understand an item at a glance and never read half a version list.
 **Given** a vulnerability
 **When** `domain/classification.py` classifies it
 **Then** it returns one code from the closed list `RCE`, `PRIVESC`, `AUTH-BYPASS`, `INFO-LEAK`, `TAMPERING`, `DOS`, together with its source:
-- `kev_cwe`, from a CWE → code table (unambiguous CWEs only, e.g. CWE-77/78/94/502 → `RCE`, CWE-269 → `PRIVESC`, CWE-287/306 → `AUTH-BYPASS`, CWE-200 → `INFO-LEAK`, CWE-400 → `DOS`);
-- otherwise `kev_name`, from unambiguous words in `vulnerabilityName` ("Remote Code Execution", "Privilege Escalation", "Authentication Bypass", "Information Disclosure", "Denial-of-Service");
-- otherwise `None`.
+- candidates come from `kev_cwe`, a CWE → code table (unambiguous CWEs only, e.g. CWE-77/78/94/502 → `RCE`, CWE-269 → `PRIVESC`, CWE-287/306 → `AUTH-BYPASS`, CWE-200 → `INFO-LEAK`, CWE-400 → `DOS`), and from `kev_name`, unambiguous words in `vulnerabilityName` ("Remote Code Execution", "Privilege Escalation", "Authentication Bypass", "Information Disclosure", "Denial-of-Service");
+- the candidates of both steps are pooled and the most severe code wins (`RCE` > `PRIVESC` > `AUTH-BYPASS` > `INFO-LEAK` > `TAMPERING` > `DOS`), whichever step gave it; on a tie the CWE candidate gives the evidence and the source;
+- with no candidate, `None`.
 
-With several CWEs, the most severe code wins (`RCE` > `PRIVESC` > `AUTH-BYPASS` > `INFO-LEAK` > `TAMPERING` > `DOS`). Ambiguous weaknesses (buffer overflow, use-after-free) give `None`
+Ambiguous weaknesses (buffer overflow, use-after-free) give no candidate and never block the other step.
 
 **Given** a decision
 **When** it is recorded

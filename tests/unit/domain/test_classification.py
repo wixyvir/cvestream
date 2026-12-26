@@ -82,14 +82,27 @@ def test_several_phrases_the_most_severe_wins() -> None:
     )
 
 
-def test_a_cwe_beats_a_less_severe_name_phrase() -> None:
+def test_a_more_severe_name_beats_a_less_severe_cwe() -> None:
+    # CWE-400 maps to DOS, but the name says remote code execution: the
+    # candidates are pooled and the most severe code wins, whichever step
+    # gave it (review finding: a mapped but less severe CWE must not hide a
+    # more severe name).
     vulnerability = _vulnerability(
         cwes=(("CWE-400",),), titles=("Remote Code Execution",)
     )
-    # the CWE step wins on its own only when it maps; CWE-400 maps to DOS, so
-    # the chain stops there (the name is not consulted)
     assert classify(vulnerability) == Classification(
-        ImpactCode.DOS, ImpactSource.KEV_CWE, "CWE-400"
+        ImpactCode.RCE, ImpactSource.KEV_NAME, "remote code execution"
+    )
+
+
+def test_an_equal_code_keeps_the_cwe_step() -> None:
+    # both steps give RCE: the CWE candidate comes first, so it gives the
+    # evidence and the source
+    vulnerability = _vulnerability(
+        cwes=(("CWE-94",),), titles=("Foo Code Injection Vulnerability",)
+    )
+    assert classify(vulnerability) == Classification(
+        ImpactCode.RCE, ImpactSource.KEV_CWE, "CWE-94"
     )
 
 

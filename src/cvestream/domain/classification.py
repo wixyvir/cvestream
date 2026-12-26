@@ -1,12 +1,13 @@
 """The impact code (FR-28, story 6.2): what a vulnerability leads to, in one code.
 
 Pure: stdlib and `cvestream.domain` only (`tests/unit/domain/test_purity.py`
-checks it). The chain: a CISA KEV CWE (`kev_cwe`), then the CISA KEV
-`vulnerabilityName` (`kev_name`), then — story 6.3 — the LLM (`llm`), else no
-code (`none`). With several candidates the most severe code wins
-(`SEVERITY_ORDER`), and the evidence is the first candidate giving it, in
-record order. Only CISA KEV data counts: `eu_kev` names and other sources'
-CWEs are ignored.
+checks it). Candidates come from the CISA KEV CWE IDs (`kev_cwe`) and the
+CISA KEV `vulnerabilityName` (`kev_name`); with several candidates the most
+severe code wins (`SEVERITY_ORDER`), the evidence is the first candidate
+giving it (CWE candidates before name candidates, each in record order) and
+that candidate's step gives the source. Story 6.3 adds the LLM (`llm`); with
+no candidate there is no code (`none`). Only CISA KEV data counts: `eu_kev`
+names and other sources' CWEs are ignored.
 """
 
 import re
@@ -103,34 +104,39 @@ class Classification:
 NO_CODE = Classification(None, ImpactSource.NONE)
 
 
-def _winner(candidates: list[tuple[ImpactCode, str]]) -> tuple[ImpactCode, str]:
-    """The most severe candidate and the first evidence giving that code."""
-    best = min((code for code, _ in candidates), key=SEVERITY_ORDER.index)
-    evidence = next(e for code, e in candidates if code is best)
-    return best, evidence
+def _winner(
+    candidates: list[tuple[ImpactCode, str, ImpactSource]],
+) -> tuple[ImpactCode, str, ImpactSource]:
+    """The most severe candidate; the first one giving that code wins ties."""
+    best = min((code for code, _, _ in candidates), key=SEVERITY_ORDER.index)
+    return next(c for c in candidates if c[0] is best)
 
 
-def _kev_cwe_candidates(vulnerability: Vulnerability) -> list[tuple[ImpactCode, str]]:
-    candidates: list[tuple[ImpactCode, str]] = []
+def _kev_cwe_candidates(
+    vulnerability: Vulnerability,
+) -> list[tuple[ImpactCode, str, ImpactSource]]:
+    candidates: list[tuple[ImpactCode, str, ImpactSource]] = []
     for sourced in vulnerability.cwes:
         if sourced.source != _KEV:
             continue
         for cwe in sourced.value:
             code = CWE_CODES.get(cwe)
             if code is not None:
-                candidates.append((code, cwe))
+                candidates.append((code, cwe, ImpactSource.KEV_CWE))
     return candidates
 
 
-def _kev_name_candidates(vulnerability: Vulnerability) -> list[tuple[ImpactCode, str]]:
-    candidates: list[tuple[ImpactCode, str]] = []
+def _kev_name_candidates(
+    vulnerability: Vulnerability,
+) -> list[tuple[ImpactCode, str, ImpactSource]]:
+    candidates: list[tuple[ImpactCode, str, ImpactSource]] = []
     for sourced in vulnerability.titles:
         if sourced.source != _KEV:
             continue
         normalized = f" {_SEPARATORS.sub(' ', sourced.value).strip().casefold()} "
         for phrase, code in NAME_PHRASES.items():
             if f" {phrase} " in normalized:
-                candidates.append((code, phrase))
+                candidates.append((code, phrase, ImpactSource.KEV_NAME))
     return candidates
 
 
@@ -138,15 +144,14 @@ def classify(vulnerability: Vulnerability) -> Classification:
     """The impact code of `vulnerability`, from CISA KEV data only.
 
     Deterministic: candidates follow record order (the vulnerability's tuples
-    are already in `(source, record_id)` order). One pass per step; an
-    unmapped CWE falls through to the name step.
+    are already in `(source, record_id)` order), CWE candidates before name
+    candidates. An unmapped CWE or name maps to nothing and never blocks the
+    other step.
     """
-    candidates = _kev_cwe_candidates(vulnerability)
-    if candidates:
-        code, evidence = _winner(candidates)
-        return Classification(code, ImpactSource.KEV_CWE, evidence)
-    candidates = _kev_name_candidates(vulnerability)
-    if candidates:
-        code, evidence = _winner(candidates)
-        return Classification(code, ImpactSource.KEV_NAME, evidence)
-    return NO_CODE
+    candidates = _kev_cwe_candidates(vulnerability) + _kev_name_candidates(
+        vulnerability
+    )
+    if not candidates:
+        return NO_CODE
+    code, evidence, source = _winner(candidates)
+    return Classification(code, source, evidence)
