@@ -273,12 +273,12 @@ class Enrichment:               # None on run() and cycle() = LLM off
 
 ### LLM client and tasks
 
-**Request body:** `{"model", "messages": [system, user], "temperature": 0, "max_tokens": 300, "response_format": {"type": "json_object"}}`.
+**Request body:** `{"model", "messages": [system, user], "max_tokens": 300, "response_format": {"type": "json_object"}}` — no `temperature`: reasoning models (mistral-5-nano, checked live 2026-12-26) reject an explicit one with HTTP 400 ("temperature is controlled by reasoning_effort for this model; omit it or use 1.0"). The provider default applies; answers are cached and frozen once published, so per-call determinism is not required.
 
 - `json_object`, not `json_schema`: Mistral's pages disagree on the field name inside `json_schema` (`schema` in the curl example, `schema_definition` in the API reference). The prompt spells out the expected JSON, which Mistral recommends in this mode.
 - The user message is the description only, cut to 8,000 characters (the hash covers the full text). NFR-7: never send an endpoint name, product entry or token.
 
-**Response:** Pydantic models with `extra="ignore"`, reading `choices[0].message.content` as a string. No choice, `null`, a list of chunks, or `finish_reason: "length"` is a schema mismatch (AC 4). Then parse the content as JSON into the task's model. Do not strip Markdown fences or repair JSON. Errors: `LlmError(CvestreamError)` and subclasses, internal to `llm`.
+**Response:** Pydantic models with `extra="ignore"`, reading `choices[0].message.content` as a string or, for reasoning models, an array of parts whose `type: "text"` entries are concatenated (other parts, e.g. thinking, are ignored). No choice, `null`, no text part, or `finish_reason: "length"` is a schema mismatch (AC 4). Then parse the content as JSON into the task's model. Do not strip Markdown fences or repair JSON. Errors: `LlmError(CvestreamError)` and subclasses, internal to `llm`.
 
 **Tasks:** each has a prompt constant and a `PROMPT_VERSION` (start at 1). Bump it whenever the prompt **or its validation** changes. A test pins the SHA-256 of each prompt next to its version, so editing one without the other fails.
 
@@ -390,7 +390,7 @@ These rules are also the defence against prompt injection in advisory text. `ren
 
 ### Latest technical information (checked 2026-12-26)
 
-- **Mistral:** `POST https://api.mistral.ai/v1/chat/completions`, `Authorization: Bearer`; `json_object`, `temperature: 0` and `max_tokens` are documented; `content` is a string in the documented examples. `mistral-small-latest` is used as an example name here: confirm that it exists when recording.
+- **Mistral:** `POST https://api.mistral.ai/v1/chat/completions`, `Authorization: Bearer`; `json_object` and `max_tokens` are documented. Checked live 2026-12-26: `mistral-small-latest` returns `content` as a string; the reasoning model `mistral-5-nano` rejects an explicit `temperature` (HTTP 400, "temperature is controlled by reasoning_effort for this model; omit it or use 1.0") and returns `content` as an array of parts (thinking, then text). Both content shapes are handled.
 - **Ollama:** `/v1/chat/completions` documents JSON mode, `temperature` and `max_tokens`. No key needed locally.
 - **vLLM:** `json_schema` is documented; `json_object` was not found on the page read. Not tested.
 - Nothing was tested against a live API. Installed: httpx 0.28.1, pydantic 2.14.3, SQLAlchemy 2.1.8, Alembic 1.20.1, respx 0.23.1.

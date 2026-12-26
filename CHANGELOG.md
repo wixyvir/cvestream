@@ -19,6 +19,7 @@ and cvestream adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 ### Fixed
 
 - Review fixes on the story 6.3 LLM enrichment (PR wixyvir/cvestream#68): the enrichment phase ends when every completion returns or shutdown stops it (it previously waited out the full 5-minute cap); a malformed or unencodable model answer (lone surrogate) is a fail-open failure instead of a cached rejection or a rolled-back run; the verdict cache key honours the model and prompt version, so a version bump asks again, and a rejected verdict is never referenced from a publication; a vulnerability sharing its description text with a cached one still gets its own request; `llm.timeout` is honoured per request; `cache_hits` counts distinct pairs and excludes verdicts created by the run; the `description` counter gains `summary`; rejections are logged once with the rule name; the rejected text is kept (cut to 1,000 characters) for the audit trail; the provenance line keeps the description's source next to the AI summary; `llm.base_url` validation never echoes the URL and requires a host.
+- The LLM client works with reasoning models (e.g. `mistral-5-nano`): the request no longer sends `temperature` (they answer HTTP 400, "temperature is controlled by reasoning_effort") and `message.content` is accepted as an array of parts, the text parts concatenated and the rest (thinking) ignored. Previously every call to such a model failed as `LlmTransportError`, and a parts array would have failed as a schema mismatch.
 
 ### Changed
 

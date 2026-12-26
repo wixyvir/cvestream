@@ -16,6 +16,15 @@ Response bodies only; request headers (including the API key) are never stored.
 
 To re-record: `CVESTREAM_LLM__API_KEY_FILE=./APIKEY uv run python scripts/record_llm_fixtures.py`
 
+## Response shapes
+
+`choices[0].message.content` is a string with most models (the recorded
+fixtures above) and an array of parts with reasoning models such as
+`mistral-5-nano` (checked live 2026-12-26): thinking parts first, then the
+text parts, which the client concatenates. Reasoning models also reject an
+explicit `temperature` (HTTP 400), so the request omits it. The unit tests
+cover both content shapes with inline bodies.
+
 ## Synthetic (transport errors, cannot be recorded on demand)
 
 | File | Simulates |

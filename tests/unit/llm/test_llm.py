@@ -167,7 +167,7 @@ async def test_client_sends_correct_request(respx_mock: respx.MockRouter) -> Non
     assert request.headers["content-type"] == "application/json"
     body = json.loads(request.read())
     assert body["model"] == "mistral-small-latest"
-    assert body["temperature"] == 0
+    assert "temperature" not in body  # reasoning models reject it (HTTP 400)
     assert body["response_format"] == {"type": "json_object"}
     assert len(body["messages"]) == 2
     assert body["messages"][0]["role"] == "system"
@@ -276,6 +276,60 @@ async def test_client_response_error_on_null_content(
         client = LlmClient(http, base_url=BASE_URL, model="m")
         spec = TASKS[LlmTask.SUMMARY]
         with pytest.raises(LlmResponseError):
+            await client.complete(LlmTask.SUMMARY, spec.system_prompt, "test")
+
+
+@pytest.mark.anyio
+async def test_client_accepts_content_parts(respx_mock: respx.MockRouter) -> None:
+    # Reasoning models (mistral-5-nano, checked live 2026-12-26) return
+    # content as an array of parts: thinking first, then the text answer.
+    # The text parts are concatenated, the rest ignored.
+    body = json.dumps(
+        {
+            "choices": [
+                {
+                    "message": {
+                        "content": [
+                            {
+                                "type": "thinking",
+                                "thinking": [{"type": "text", "text": "reasoning"}],
+                            },
+                            {"type": "text", "text": '{"summary": "Apache '},
+                            {"type": "text", "text": 'Tomcat RCE."}'},
+                        ]
+                    },
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+    ).encode()
+    respx_mock.post(COMPLETIONS_URL).respond(200, content=body)
+    async with HttpClient() as http:
+        client = LlmClient(http, base_url=BASE_URL, model="m")
+        spec = TASKS[LlmTask.SUMMARY]
+        content = await client.complete(LlmTask.SUMMARY, spec.system_prompt, "test")
+    assert content == '{"summary": "Apache Tomcat RCE."}'
+
+
+@pytest.mark.anyio
+async def test_client_response_error_on_parts_without_text(
+    respx_mock: respx.MockRouter,
+) -> None:
+    body = json.dumps(
+        {
+            "choices": [
+                {
+                    "message": {"content": [{"type": "thinking", "thinking": []}]},
+                    "finish_reason": "stop",
+                }
+            ]
+        }
+    ).encode()
+    respx_mock.post(COMPLETIONS_URL).respond(200, content=body)
+    async with HttpClient() as http:
+        client = LlmClient(http, base_url=BASE_URL, model="m")
+        spec = TASKS[LlmTask.SUMMARY]
+        with pytest.raises(LlmResponseError, match="no text content"):
             await client.complete(LlmTask.SUMMARY, spec.system_prompt, "test")
 
 

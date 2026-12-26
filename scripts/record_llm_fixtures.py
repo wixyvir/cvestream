@@ -58,7 +58,8 @@ async def record_fixture(
                 {"role": "system", "content": spec.system_prompt},
                 {"role": "user", "content": input_text[:8000]},
             ],
-            "temperature": 0,
+            # No "temperature": reasoning models reject an explicit one
+            # (HTTP 400); see LlmClient.complete.
             "max_tokens": 300,
             "response_format": {"type": "json_object"},
         }

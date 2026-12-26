@@ -35,10 +35,22 @@ class LlmResponseError(LlmError):
     """The response body is not a usable chat completion."""
 
 
+class _ContentPart(BaseModel):
+    """One part of a `content` array (reasoning models, e.g. Mistral 5)."""
+
+    model_config = ConfigDict(extra="ignore")
+
+    type: str | None = None
+    text: str | None = None
+
+
 class _Message(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
-    content: str | None = None
+    # A string with most providers; an array of parts with reasoning models
+    # (mistral-5-nano returns thinking parts then text parts, checked live
+    # 2026-12-26). Any other shape is a schema mismatch.
+    content: str | list[_ContentPart] | None = None
 
 
 class _Choice(BaseModel):
@@ -92,7 +104,11 @@ class LlmClient:
                 {"role": "system", "content": system_prompt},
                 {"role": "user", "content": user_text[:MAX_INPUT_CHARS]},
             ],
-            "temperature": 0,
+            # No "temperature": reasoning models (mistral-5-nano, checked
+            # live 2026-12-26) reject an explicit one with HTTP 400
+            # ("temperature is controlled by reasoning_effort"). The provider
+            # default applies; answers are cached and frozen once published,
+            # so per-call determinism is not required.
             "max_tokens": 300,
             "response_format": {"type": "json_object"},
         }
@@ -126,6 +142,22 @@ def _parse_content(body: bytes, task: LlmTask) -> str:
         raise LlmResponseError(f"llm {task.value}: finish_reason=length")
     if choice.message is None or choice.message.content is None:
         raise LlmResponseError(f"llm {task.value}: no message content")
-    if not isinstance(choice.message.content, str):
-        raise LlmResponseError(f"llm {task.value}: content is not a string")
-    return choice.message.content
+    return _content_text(choice.message.content, task)
+
+
+def _content_text(content: str | list[_ContentPart], task: LlmTask) -> str:
+    """The answer text: `content` as a string, or its text parts joined.
+
+    Reasoning models return an array of parts (thinking, then text); only
+    the `type: "text"` parts are the answer, the rest is ignored. No text
+    part is a schema mismatch (AC 4).
+    """
+    if isinstance(content, str):
+        return content
+    texts: list[str] = []
+    for part in content:
+        if part.type == "text" and part.text:
+            texts.append(part.text)
+    if not texts:
+        raise LlmResponseError(f"llm {task.value}: no text content")
+    return "".join(texts)
