@@ -29,6 +29,10 @@ against each endpoint's product list and rules, and published once. It is
 re-posted only when it becomes known-exploited or its severity band rises.
 State survives restarts; a restart never re-posts.
 
+### Optional LLM enrichment
+
+Off by default. With `llm.enabled: true` in `settings.yaml`, any OpenAI-compatible provider (Mistral, Ollama, vLLM) can summarise long advisories (`Summary (AI): …` in the feed item) and fill the impact code when CISA KEV has no data (`RCE (AI)`). Fail-open and bounded: per-call timeout, per-run call budget, 5-minute phase cap. Answers are cached in `llm_verdict` and frozen once published. Advisory descriptions are sent to the provider — see the data-egress note in `docs/configuration.md`.
+
 ## Self-hosted quick start
 
 One container, the YAML configuration provider, and a named volume for the
