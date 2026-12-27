@@ -46,10 +46,13 @@ class CycleSummary:
     # it held back.
     held_back: Mapping[str, int]
     # Impact-code sources over every decision of the run, group members
-    # included, every key present (`llm` stays 0 until story 6.3).
+    # included, every key present (`llm` counts the AI codes of story 6.3).
     classification: Mapping[str, int]
     # Description modes over the run's decisions rendered as single items.
     description: Mapping[str, int]
+    # LLM enrichment counters (story 6.3): calls, cache_hits, failures,
+    # budget_exhausted. All zeros when the LLM is off.
+    llm: Mapping[str, int]
     duration_ms: int
 
 
@@ -90,6 +93,7 @@ def summarize(
         held_back=result.held_back,
         classification=classification,
         description=dict(result.description),
+        llm=dict(result.llm),
         duration_ms=duration_ms,
     )
 
@@ -116,6 +120,7 @@ def log_summary(summary: CycleSummary) -> None:
         held_back=dict(summary.held_back),
         classification=dict(summary.classification),
         description=dict(summary.description),
+        llm=dict(summary.llm),
         count=sum(summary.published.values()),
         duration_ms=summary.duration_ms,
     )

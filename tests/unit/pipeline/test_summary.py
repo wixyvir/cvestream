@@ -64,6 +64,9 @@ def _result(
     *decisions: PublicationDecision,
     held_back: Mapping[str, int] = MappingProxyType({}),
     description: Mapping[str, int] = MappingProxyType({"verbatim": 0, "truncated": 0}),
+    llm: Mapping[str, int] = MappingProxyType(
+        {"calls": 0, "cache_hits": 0, "failures": 0, "budget_exhausted": 0}
+    ),
 ) -> RunResult:
     return RunResult(
         decisions=decisions,
@@ -74,6 +77,7 @@ def _result(
         feeds=MappingProxyType({}),
         held_back=held_back,
         description=description,
+        llm=llm,
     )
 
 
@@ -143,6 +147,7 @@ def test_log_summary_writes_only_the_fields_that_apply() -> None:
         held_back={"a": 3},
         classification={"kev_cwe": 1, "kev_name": 0, "llm": 0, "none": 1},
         description={"verbatim": 1, "truncated": 1},
+        llm={"calls": 0, "cache_hits": 0, "failures": 0, "budget_exhausted": 0},
         duration_ms=7,
     )
     with capture_logs() as logs:
@@ -161,6 +166,12 @@ def test_log_summary_writes_only_the_fields_that_apply() -> None:
     assert entry["held_back"] == {"a": 3}
     assert entry["classification"] == {"kev_cwe": 1, "kev_name": 0, "llm": 0, "none": 1}
     assert entry["description"] == {"verbatim": 1, "truncated": 1}
+    assert entry["llm"] == {
+        "calls": 0,
+        "cache_hits": 0,
+        "failures": 0,
+        "budget_exhausted": 0,
+    }
     assert entry["count"] == 2
     assert entry["duration_ms"] == 7
 

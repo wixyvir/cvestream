@@ -61,6 +61,7 @@ from cvestream.domain.publication import (
 )
 from cvestream.domain.severity import Band, band_of, max_score
 from cvestream.settings import DEFAULT_DESCRIPTION_MAX_CHARS
+from cvestream.state.repository import StoredSummary
 
 # RSS 2.0 requires a channel link; the daemon does not know its public base URL.
 CHANNEL_LINK = "https://github.com/wixyvir/cvestream"
@@ -122,6 +123,8 @@ class FeedEntry:
     # The impact code decided at decision time (story 6.2); `None` on rows
     # older than the impact columns.
     impact: Classification | None = None
+    # The accepted AI summary (story 6.3); `None` when not used.
+    summary: StoredSummary | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -265,7 +268,10 @@ def _facts(entry: FeedEntry) -> str:
     # The impact code from the stored decision; left out on older rows (`None`)
     # and when the decision found no code (`none` shows no code).
     if entry.impact is not None and entry.impact.code is not None:
-        facts += f"{dot}{entry.impact.code.value}"
+        code_text = entry.impact.code.value
+        if entry.impact.source is ImpactSource.LLM:
+            code_text += " (AI)"
+        facts += f"{dot}{code_text}"
     facts += f"{dot}{cvss}{dot}exploited: {exploited}{dot}published {published}"
     # Left out when it falls on the same UTC day as `published` (comparing the
     # rendered days also drops `updated unknown` when both are unknown).
@@ -361,19 +367,17 @@ def _affected(vulnerability: Vulnerability) -> str:
     return "; ".join(parts) if parts else UNKNOWN
 
 
-def _shown_description(vulnerability: Vulnerability) -> str:
+def shown_description(vulnerability: Vulnerability) -> str:
     """The description the reader sees, collapsed to one line; "" when none.
 
     A description that collapses to nothing (whitespace only) counts as no
-    description, everywhere the shown text is measured (story 6.2).
+    description, everywhere the shown text is measured (story 6.2). Public:
+    the enrichment policy and the pipeline hash this exact text, so the
+    preview pass, the write phase and the renderer can never disagree.
     """
     if not vulnerability.descriptions:
         return ""
     return _one_line(vulnerability.descriptions[0].value)
-
-
-def _summary(vulnerability: Vulnerability) -> str:
-    return _shown_description(vulnerability) or UNKNOWN
 
 
 def cut_description(text: str, limit: int) -> str | None:
@@ -398,13 +402,19 @@ def cut_description(text: str, limit: int) -> str | None:
     return f"{text[: limit - 1]}{ellipsis}"
 
 
-def description_mode(vulnerability: Vulnerability, max_chars: int) -> str | None:
-    """`verbatim`, `truncated`, or `None` when there is no description (story 6.2).
+def description_mode(
+    vulnerability: Vulnerability, max_chars: int, *, ai_summary: bool = False
+) -> str | None:
+    """`verbatim`, `truncated`, `summary`, or `None` when nothing is shown.
 
-    Measured on the text the reader sees (`_summary`), so it and the renderer
-    can never disagree.
+    `summary` when an accepted AI summary is shown (story 6.3), whatever the
+    description does now; `None` when there is no description and no summary.
+    Measured on the text the reader sees (`shown_description`), so the
+    counter and the renderer can never disagree.
     """
-    shown = _shown_description(vulnerability)
+    if ai_summary:
+        return "summary"
+    shown = shown_description(vulnerability)
     if not shown:
         return None
     return "truncated" if cut_description(shown, max_chars) is not None else "verbatim"
@@ -415,9 +425,9 @@ def _provenance_code_part(impact: Classification) -> str:
         return f"KEV {impact.evidence}"
     if impact.source is ImpactSource.KEV_NAME:
         return "KEV name"
-    # `llm` (story 6.3) is never produced here and has no agreed format yet;
-    # it falls through to `none` and story 6.3 adds its own (model + prompt
-    # version).
+    if impact.source is ImpactSource.LLM:
+        # Story 6.3: the evidence is "<model> v<prompt_version>".
+        return f"AI ({impact.evidence})" if impact.evidence else "AI"
     return "none"
 
 
@@ -426,15 +436,29 @@ def _provenance(entry: FeedEntry, cut: str | None) -> str | None:
 
     The code part comes from the stored values only; the text part names the
     source of the description shown at render time and whether it was cut
-    (story 6.2, open question 6: render-time source name). `None` on rows
-    older than the impact columns.
+    (story 6.2, open question 6: render-time source name). When an AI summary
+    is shown (story 6.3), the text part keeps the source name and adds the
+    model and prompt version: `text EUVD, AI summary (mistral-small-latest
+    v1)`; with no description left, `AI summary (mistral-small-latest v1)`.
+    `None` on rows older than the impact columns.
     """
     if entry.impact is None:
         return None
     dot = " \N{MIDDLE DOT} "
     code_part = _provenance_code_part(entry.impact)
     vulnerability = entry.vulnerability
-    if not _shown_description(vulnerability):
+    shown = shown_description(vulnerability)
+    if entry.summary is not None:
+        # AI summary shown (story 6.3): name the model and prompt version,
+        # and keep the source of the full description when there is one.
+        ai_ref = f"{entry.summary.model} v{entry.summary.prompt_version}"
+        if shown:
+            source = vulnerability.descriptions[0].source
+            name = _SOURCE_NAMES.get(source, source)
+            text = f"code {code_part}{dot}text {name}, AI summary ({ai_ref})"
+        else:
+            text = f"code {code_part}{dot}AI summary ({ai_ref})"
+    elif not shown:
         text = f"code {code_part}"
     else:
         source = vulnerability.descriptions[0].source
@@ -516,7 +540,8 @@ def _description(entry: FeedEntry, records: Sequence[RecordRef], max_chars: int)
     with the provenance line.
     """
     vulnerability = entry.vulnerability
-    shown = _summary(vulnerability)
+    shown_text = shown_description(vulnerability)
+    shown = shown_text or UNKNOWN
     cut = cut_description(shown, max_chars)
     ids_lines = [
         _field("IDs", _h(_ids(vulnerability))),
@@ -526,19 +551,31 @@ def _description(entry: FeedEntry, records: Sequence[RecordRef], max_chars: int)
     # when the vulnerability is known-exploited.
     if vulnerability.is_known_exploited:
         ids_lines.append(_field("Known exploited", _h(_kev(vulnerability))))
+
+    # Story 6.3: when an accepted AI summary is present, it replaces the
+    # description in the first <p> and the full description always follows.
+    has_ai_summary = entry.summary is not None
+    if has_ai_summary:
+        first_p_lines = [
+            _h(_facts(entry)),
+            _field("Matched", _h(_matched(entry))),
+            _field("Summary (AI)", _h(entry.summary.text)),
+        ]
+    else:
+        first_p_lines = [
+            _h(_facts(entry)),
+            _field("Matched", _h(_matched(entry))),
+            _field("Description", _h(cut if cut is not None else shown)),
+        ]
     blocks = [
-        "<p>"
-        + "<br/>\n".join(
-            [
-                _h(_facts(entry)),
-                _field("Matched", _h(_matched(entry))),
-                _field("Description", _h(cut if cut is not None else shown)),
-            ]
-        )
-        + "</p>",
+        "<p>" + "<br/>\n".join(first_p_lines) + "</p>",
         f"<p>{_field('Affected', _h(_affected(vulnerability)))}</p>",
     ]
-    if cut is not None:
+    # Story 6.3: with an AI summary, the full description always follows
+    # Affected: (whatever its length), unless the description has since
+    # become empty — that block is left out, not shown as "unknown".
+    # Without one, only when cut (story 6.2).
+    if (has_ai_summary and shown_text) or cut is not None:
         blocks.append(f"<p>{_field('Full description', _h(shown))}</p>")
     blocks += [
         "<p>" + "<br/>\n".join(ids_lines) + "</p>",

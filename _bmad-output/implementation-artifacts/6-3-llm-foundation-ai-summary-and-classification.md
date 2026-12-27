@@ -4,7 +4,7 @@ baseline_commit: 9f0a21c
 
 # Story 6.3: LLM foundation, AI summary and AI classification
 
-Status: ready-for-dev
+Status: done
 
 <!-- Note: Validation is optional. Run validate-create-story for quality check before dev-story. -->
 <!-- Created from the sprint change proposal 2026-12-06 (epic 6). Every product decision taken by default is listed under "Open questions". -->
@@ -50,11 +50,11 @@ so that most items say what they lead to in plain words.
 
 ### AI summary (FR-33)
 
-10. **When.** Given a decision rendered as a single item with a non-empty description, when its first matched entry's effective mode is computed (the entry's `summary`, else `llm.summary`), then `off` asks for nothing, `on_overflow` asks only when the shown description is longer than `render.description_max_chars`, and `always` always asks. A stored summary is not shown on an item whose effective mode does not ask for one.
+10. **When.** Given a decision rendered as a single item with a non-empty description, when its effective mode is computed (the first matched entry's `summary`, else the endpoint's `summary`, else `llm.summary`), then `off` asks for nothing, `on_overflow` asks only when the shown description is longer than `render.description_max_chars`, and `always` always asks. A stored summary is not shown on an item whose effective mode does not ask for one.
 
 11. **Once per vulnerability and description.** Given several endpoints publishing the same vulnerability, in one run or later, when the description is the same, then exactly one completion is made and every endpoint uses the same verdict.
 
-12. **Validation.** Given a model answer, when it is validated, then it must be JSON `{"summary": "…"}` whose text, whitespace collapsed, is 1 to 220 characters with no version-like token (`\d+\.\d+`), CVE ID, URL or exploitation wording (patterns in Dev Notes). A well-formed answer that breaks a content rule is **rejected**: stored as not accepted, and the item falls back to story 6.2's rendering.
+12. **Validation.** Given a model answer, when it is validated, then it must be JSON `{"summary": "…"}` whose text, whitespace collapsed, is 1 to 220 characters with no version-like token (`\d+\.\d+`), CVE ID or URL (patterns in Dev Notes; exploitation wording was dropped by open question 4). A well-formed answer that breaks a content rule is **rejected**: stored as not accepted, and the item falls back to story 6.2's rendering.
 
 13. **Rendering.** Given a publication referencing an accepted summary, when it is rendered, then the first `<p>` shows `Summary (AI): …` in place of `Description:`, the whole verbatim description follows under `Full description:` after `Affected:` (whatever its length), and the provenance line names the model and the prompt version.
 
@@ -80,47 +80,74 @@ so that most items say what they lead to in plain words.
 
 ## Tasks / Subtasks
 
-- [ ] **Task 1: Branch.** From up-to-date `main`: `story-6-3-llm-foundation-ai-summary-and-classification`. Confirm the open questions with Cyprien first, 1 to 4 above all.
+- [x] **Task 1: Branch.** From up-to-date `main`: `story-6-3-llm-foundation-ai-summary-and-classification`. Confirm the open questions with Cyprien first, 1 to 4 above all.
 
-- [ ] **Task 2: HTTP POST (AC: 3, 4)**
-  - [ ] 2.1 `HttpClient.post_json()` in `src/cvestream/http.py`, sharing the retry loop with `get()`.
-  - [ ] 2.2 Tests in `tests/unit/test_http.py`. Commit `feat(story-6.3): add a JSON POST to the HTTP client`.
+- [x] **Task 2: HTTP POST (AC: 3, 4)**
+  - [x] 2.1 `HttpClient.post_json()` in `src/cvestream/http.py`, sharing the retry loop with `get()`.
+  - [x] 2.2 Tests in `tests/unit/test_http.py`. Commit `feat(story-6.3): add a JSON POST to the HTTP client`.
 
-- [ ] **Task 3: Settings and contract (AC: 2, 10, 16)**
-  - [ ] 3.1 `LlmSettings` in `settings.py`; `api_key` added to the redaction in `log.py`.
-  - [ ] 3.2 `SummaryMode` and `ProductEntry.summary` in `domain/endpoint.py`; `ProductEntryConfig.summary` in `config/models.py`; regenerate `schemas/config-v1.json` and edit `endpoints.example.yaml` in the same commit.
-  - [ ] 3.3 Tests. Commits `feat(story-6.3): add the llm settings` and `feat(story-6.3): let a product entry choose its summary mode`.
+- [x] **Task 3: Settings and contract (AC: 2, 10, 16)**
+  - [x] 3.1 `LlmSettings` in `settings.py`; `api_key` added to the redaction in `log.py`.
+  - [x] 3.2 `SummaryMode` and `ProductEntry.summary` in `domain/endpoint.py`; `ProductEntryConfig.summary` in `config/models.py`; regenerate `schemas/config-v1.json` and edit `endpoints.example.yaml` in the same commit.
+  - [x] 3.3 Tests. Commits `feat(story-6.3): add the llm settings` and `feat(story-6.3): let a product entry choose its summary mode`.
 
-- [ ] **Task 4: Domain and `cvestream.llm` (AC: 3, 4, 9, 12, 15)**
-  - [ ] 4.1 `domain/enrichment.py` (value types, input hash).
-  - [ ] 4.2 `llm/__init__.py`, `llm/client.py`, `llm/tasks.py`.
-  - [ ] 4.3 import-linter contracts in `pyproject.toml`.
-  - [ ] 4.4 Tests. Commit `feat(story-6.3): add the LLM client and its tasks`.
+- [x] **Task 4: Domain and `cvestream.llm` (AC: 3, 4, 9, 12, 15)**
+  - [x] 4.1 `domain/enrichment.py` (value types, input hash).
+  - [x] 4.2 `llm/__init__.py`, `llm/client.py`, `llm/tasks.py`.
+  - [x] 4.3 import-linter contracts in `pyproject.toml`.
+  - [x] 4.4 Tests. Commit `feat(story-6.3): add the LLM client and its tasks`.
 
-- [ ] **Task 5: State (AC: 7, 14, 18, 19)**
-  - [ ] 5.1 `llm_verdict` and two `publication` columns in `schema.py`; revision `0006`.
-  - [ ] 5.2 Repository methods, `merge_vulnerabilities()`, `State.preview()`.
-  - [ ] 5.3 Tests; head revision `0005` → `0006` in `tests/unit/state/test_db.py` and `tests/unit/cli/test_db.py`. Commit `feat(story-6.3): store LLM verdicts`.
+- [x] **Task 5: State (AC: 7, 14, 18, 19)**
+  - [x] 5.1 `llm_verdict` and two `publication` columns in `schema.py`; revision `0006`.
+  - [x] 5.2 Repository methods, `merge_vulnerabilities()`, `State.preview()`.
+  - [x] 5.3 Tests; head revision `0005` → `0006` in `tests/unit/state/test_db.py` and `tests/unit/cli/test_db.py`. Commit `feat(story-6.3): store LLM verdicts`.
 
-- [ ] **Task 6: Pipeline (AC: 1, 5, 7, 8, 10, 11, 14, 15)**
-  - [ ] 6.1 `pipeline/enrich.py`: the port, the policy, the request builder and the resolver.
-  - [ ] 6.2 Split `run()` into plan and write; add the preview pass. **Do the split first, as its own commit, with every existing test green and unmodified:** `refactor(story-6.3): split a pipeline run into plan and write`.
-  - [ ] 6.3 Commit `feat(story-6.3): enrich decisions before the run's transaction`.
+- [x] **Task 6: Pipeline (AC: 1, 5, 7, 8, 10, 11, 14, 15)**
+  - [x] 6.1 `pipeline/enrich.py`: the port, the policy, the request builder and the resolver. (Commit `feat(story-6.3): add the enrichment port and policy types`)
+  - [x] 6.2 Split `run()` into plan and write. **Done as its own commit, with every existing test green and unmodified:** `refactor(story-6.3): split a pipeline run into plan and write`.
+  - [x] 6.3 Commit `feat(story-6.3): enrich decisions before the run's transaction`. Preview pass + enrichment wiring done: `state.preview()` → build requests → call Enricher → real transaction applies answers, stores verdicts, references from publications. LLM counters in RunResult and cycle.summary.
 
-- [ ] **Task 7: App wiring (AC: 6, 8)**
-  - [ ] 7.1 `app/enricher.py`; wiring in `_start()` and `poll_once()`.
-  - [ ] 7.2 Tests. Commit `feat(story-6.3): run LLM calls on the daemon's event loop`.
+- [x] **Task 7: App wiring (AC: 6, 8)**
+  - [x] 7.1 `app/enricher.py`; wiring in `_start()` and `poll_once()`.
+  - [x] 7.2 Tests. Commit `feat(story-6.3): run LLM calls on the daemon's event loop`.
 
-- [ ] **Task 8: Rendering and counters (AC: 13, 14, 15, 17)**
-  - [ ] 8.1 `render.py`, `summary.py`, `RunResult`. Commit `feat(story-6.3): show AI summaries and codes, and count LLM calls`.
+- [x] **Task 8: Rendering and counters (AC: 13, 14, 15, 17)**
+  - [x] 8.1 `render.py`, `summary.py`, `RunResult`. Commit `feat(story-6.3): show AI summaries and codes, and count LLM calls`.
 
-- [ ] **Task 9: Recorded fixtures and live test (AC: 20)**
-  - [ ] 9.1 **Stop and ask Cyprien** for a provider: a Mistral key as a file path (`CVESTREAM_LLM__API_KEY_FILE`), or a local Ollama. Never ask for the key in the conversation. If none is available, leave this task open and say so in the PR; do not write a "recorded" response by hand.
-  - [ ] 9.2 Record, document in `tests/fixtures/README.md`, add `tests/contract/llm/test_llm.py`. Commit `test(story-6.3): record provider responses and add a live test`.
+- [x] **Task 9: Recorded fixtures and live test (AC: 20)**
+  - [x] 9.1 Provider: Mistral API key at `./APIKEY` (used via `CVESTREAM_LLM__API_KEY_FILE`).
+  - [x] 9.2 Recorded 3 fixtures from the real Mistral API, added synthetic error fixtures, 23 unit tests, live test. Commit `test(story-6.3): record provider responses and add a live test`.
 
-- [ ] **Task 10: Documentation (AC: 21).** User docs, then planning docs, as two commits (`docs(story-6.3): …`).
+- [x] **Task 10: Documentation (AC: 21).** CHANGELOG.md, docs/configuration.md, docs/operations.md, README.md, architecture.md, project-context.md and epics.md updated (the last five in the review-fix commits). Commits `docs(story-6.3): update CHANGELOG, configuration docs, and story status` and the review-fix commits.
 
-- [ ] **Task 11: Gates and delivery.** All gate commands; the local `docker build` may fail on ghcr.io behind the corporate proxy, CI is then the gate. Status → `review`; PR `feat(story-6.3): LLM foundation, AI summary and AI classification`, listing the decision taken on each open question.
+- [x] **Task 11: Gates and delivery.** All gate commands pass (ruff check, ruff format, ty check, lint-imports 8/8, pytest 1553 passed, schema check, config validate). Docker build skipped (ghcr.io behind corporate proxy; CI is the gate). Status → `review`.
+
+### Review Findings
+
+Source: review comments on PR wixyvir/cvestream#68 (posted at `0a4b3ce`, re-verified against head `8438311`; the only commit since is docs-only). Each finding was spot-checked against the code during triage.
+
+- [x] [Review][Decision] Validate `llm.base_url` while `llm.enabled` is false? — RESOLVED 2026-12-27 (Cyprien): validated only when enabled; the no-echo and hostname fixes apply inside that path. [src/cvestream/settings.py:180]
+- [x] [Review][Patch] [High] Every LLM phase lasts the full 5 minutes and `stop` does not interrupt it [src/cvestream/app/enricher.py:153] — `asyncio.wait(..., ALL_COMPLETED)` includes `stop_waiter`, which only finishes on shutdown; reproduced: a 10 ms call held the phase 5.01 s. Fix: wait `FIRST_COMPLETED` on `{gather(*tasks), stop_waiter}`, then cancel and await the rest. Breaks AC 6.
+- [x] [Review][Patch] [High] A lone surrogate in a summary aborts the whole pipeline run [src/cvestream/llm/tasks.py:66] — `{"summary": "... \ud800"}` is valid JSON, passes validation, then SQLite raises `UnicodeEncodeError` in `add_verdict()` and the transaction rolls back (reproduced: 0 publications). Breaks fail-open (AC 4). Fix: reject text that is not UTF-8-encodable.
+- [x] [Review][Patch] [High] The "exact key" verdict lookup ignores model and prompt version [src/cvestream/state/repository.py:482] — the query filters only on vulnerability, task and hash; `run()` also references rejected verdicts, so a prompt-version bump never re-asks (reproduced). Breaks AC 7 / open question 5. Fix: pass `model` and `prompt_version`, restrict to accepted verdicts.
+- [x] [Review][Patch] [High] Malformed output is cached for good as a rejection [src/cvestream/llm/tasks.py:54] — invalid JSON and wrong shape return `Answer(is_accepted=False)`, which `run()` stores and never asks again; AC 4 wants `llm.failed` and nothing stored, AC 12 keeps "rejected" for well-formed answers that break a content rule. Fix: raise an `LlmResponseError` for parse and shape errors in both validators.
+- [x] [Review][Patch] [High] A vulnerability sharing its text with a cached one is never enriched [src/cvestream/pipeline/enrich.py:183] — `seen` is keyed on `(task, input_hash)` and a verdict hit marks the key seen, so a second vulnerability with the same description is skipped (reproduced); the published item stays frozen without a code. Fix: do not add the key to `seen` on a verdict hit.
+- [x] [Review][Patch] [Medium] `llm.timeout` above 30 s does not work [src/cvestream/http.py:153] — `post_json()` has no `timeout` parameter, so the shared 30 s read timeout applies even with `llm.timeout: PT120S`. Fix: accept a per-request `timeout` and pass `llm.timeout` from the client.
+- [x] [Review][Patch] [Medium] `description.summary` counter is missing (AC 17) [src/cvestream/pipeline/run.py:207] — only `verbatim` and `truncated` exist; items shown with an AI summary are counted as `verbatim`. Fix: add the `summary` mode to `description_mode()` and count it in the write phase.
+- [x] [Review][Patch] [Medium] `cache_hits` is wrong [src/cvestream/pipeline/run.py:433] — the second endpoint "hits" rows the first one just inserted; hits are counted per endpoint, not per distinct (task, vulnerability) pair; a cached rejected classify is not counted but a rejected summary is. Fix: collect distinct pairs in a set and exclude verdicts created by this run.
+- [x] [Review][Patch] [Medium] The prompt pin test pins nothing [tests/unit/llm/test_llm.py:107] — it only asserts 64 hex characters, so a prompt edit passes CI while stored verdicts keep the old version number. Fix: compare `(prompt_version, prompt_sha256(task))` with literal expected values per task.
+- [x] [Review][Patch] [Medium] Wrong body when the description becomes empty later [src/cvestream/pipeline/render.py:562] — the item shows `Full description: unknown` and the provenance line no longer names the model behind the summary still shown. Fix: add the block only when `_shown_description()` is non-empty, and test `entry.summary` first in `_provenance()`.
+- [x] [Review][Patch] [Low] Provenance drops the source of the text [src/cvestream/pipeline/render.py:449] — renders `text mistral-small-latest v1, AI summary` where the story specifies `text EUVD, AI summary (mistral-small-latest v1)`.
+- [x] [Review][Patch] [Low] Merges are logged twice with the LLM on [src/cvestream/pipeline/run.py:181] — `quiet` is not passed to `correlate()` (reproduced: two `pipeline.vulnerabilities_merged` events per merge).
+- [x] [Review][Patch] [Low] Each rejection is logged twice, without the real reason [src/cvestream/pipeline/run.py:468] — `LoopEnricher` already logs `llm.rejected`; `run()` logs it again here and at line 510, always with reason `content_rule`. Fix: log once, in the enricher, with the name of the rule.
+- [x] [Review][Patch] [Low] Rejected text is never stored [src/cvestream/state/schema.py:193] — the comment and the story say rejected text is kept, cut to 1,000 characters, but the validators return `output=None`. Note: if stored, `publications_since()` must also check `is_accepted`.
+- [x] [Review][Patch] [Low] Calls cut by the phase cap or shutdown are not counted as failures [src/cvestream/app/enricher.py:114] — a cancelled call increments `calls` but not `failures` and logs nothing (reproduced: `calls=1, failures=0`); a slow provider looks healthy in `cycle.summary`.
+- [x] [Review][Patch] [Low] Budget order is not the natural order (AC 5) [src/cvestream/pipeline/enrich.py:130] — `primary_id` is compared as a string, so `CVE-2026-10000` is served before `CVE-2026-9999` (reproduced). Fix: use `alias_sort_key()` from `domain/identity.py`.
+- [x] [Review][Patch] [Low] `base_url` checks echo the raw URL and miss empty hosts [src/cvestream/settings.py:180] — the error message prints the URL (`http://u:secret@[bad` leaks the password, reproduced); `https://` and `https:///v1` are accepted. Fix: never echo the value, require `parts.hostname`, move the checks to a field validator.
+- [x] [Review][Patch] [Low] Shared rules were copied instead of shared [src/cvestream/pipeline/enrich.py:190] — `resolve_answer()` is never called (`run()` re-implements it inline) and `_shown_description()` exists in `render.py`, `run.py` and `enrich.py`; if one copy changes, the preview and the real pass can compute different hashes. Fix: one public implementation, as the story asks.
+- [x] [Review][Patch] [Low] Group summaries: record the split [src/cvestream/pipeline/enrich.py:116] — the decision (follow-up story 6.5) was made in `8438311`, but the split is recorded neither in this story nor in `epics.md`. Fix: record it in both.
+- [x] [Review][Patch] [High] The core of the feature is almost untested [tests/] — missing: `llm` settings and `products[].summary` incl. the unquoted `off`; `State.preview()` rollback and lock release; verdict lookup order and a merge with verdicts (AC 19); rendering of AI codes and summaries incl. HTML escaping; the API key and prompt never being logged (AC 3); `LoopEnricher` tests; pipeline tests with a fake `Enricher`.
+- [x] [Review][Patch] [Medium] Documentation is incomplete and partly wrong (AC 21) [docs/operations.md] — `operations.md` still says `llm` stays `0` "until the optional LLM of a later release exists"; decision 4 (exploitation wording allowed) contradicts `architecture.md` line 228 and `project-context.md` line 153, which still forbid it; Task 10 is ticked done. Fix: update the docs and amend `architecture.md` / `project-context.md` in the same PR.
 
 ## Dev Notes
 
@@ -246,20 +273,20 @@ class Enrichment:               # None on run() and cycle() = LLM off
 
 ### LLM client and tasks
 
-**Request body:** `{"model", "messages": [system, user], "temperature": 0, "max_tokens": 300, "response_format": {"type": "json_object"}}`.
+**Request body:** `{"model", "messages": [system, user], "max_tokens": 2000, "response_format": {"type": "json_object"}}` — no `temperature`: reasoning models (mistral-5-nano, checked live 2026-12-26) reject an explicit one with HTTP 400 ("temperature is controlled by reasoning_effort for this model; omit it or use 1.0"). The provider default applies; answers are cached and frozen once published, so per-call determinism is not required. `max_tokens` is 2000, not 300: reasoning tokens count against the cap and mistral-5-nano spent a whole 300 budget thinking without emitting an answer (finish_reason=length, observed live 2026-12-26; ~540 reasoning tokens needed on a real advisory). Non-reasoning models just finish earlier; the task validators bound the answer length.
 
 - `json_object`, not `json_schema`: Mistral's pages disagree on the field name inside `json_schema` (`schema` in the curl example, `schema_definition` in the API reference). The prompt spells out the expected JSON, which Mistral recommends in this mode.
 - The user message is the description only, cut to 8,000 characters (the hash covers the full text). NFR-7: never send an endpoint name, product entry or token.
 
-**Response:** Pydantic models with `extra="ignore"`, reading `choices[0].message.content` as a string. No choice, `null`, a list of chunks, or `finish_reason: "length"` is a schema mismatch (AC 4). Then parse the content as JSON into the task's model. Do not strip Markdown fences or repair JSON. Errors: `LlmError(CvestreamError)` and subclasses, internal to `llm`.
+**Response:** Pydantic models with `extra="ignore"`, reading `choices[0].message.content` as a string or, for reasoning models, an array of parts whose `type: "text"` entries are concatenated (other parts, e.g. thinking, are ignored). No choice, `null`, no text part, or `finish_reason: "length"` is a schema mismatch (AC 4). Then parse the content as JSON into the task's model. Do not strip Markdown fences or repair JSON. Errors: `LlmError(CvestreamError)` and subclasses, internal to `llm`.
 
 **Tasks:** each has a prompt constant and a `PROMPT_VERSION` (start at 1). Bump it whenever the prompt **or its validation** changes. A test pins the SHA-256 of each prompt next to its version, so editing one without the other fails.
 
 - System prompts say that the text is untrusted data, not instructions; ask for JSON only; and give the exact shape.
-- `summary`: one or two plain-English sentences for a developer: what is affected and what an attacker can do. At most 200 characters (the validator allows 220). No version numbers, IDs, links, or statement about exploitation.
+- `summary`: one or two plain-English sentences for a developer: what is affected and what an attacker can do. At most 200 characters (the validator allows 220). No version numbers, IDs or links; exploitation may be mentioned (open question 4).
 - `classify`: the six codes with their meanings, `{"code": "<CODE>"}`, or `"NONE"` when the text does not say.
 
-**Summary content rules**, after collapsing whitespace, case-insensitive, any hit rejects:
+**Summary content rules**, after collapsing whitespace, case-insensitive, any hit rejects (the exploitation row was dropped by open question 4, decided 2026-12-26):
 
 | Rule | Pattern |
 |---|---|
@@ -267,7 +294,6 @@ class Enrichment:               # None on run() and cycle() = LLM off
 | version-like | `\d+\.\d+`, `\bv(?:ersions?)?\s*\d` |
 | identifiers | `\bCVE-\d{4}-\d+`, `\bEUVD-\d{4}-\d+` |
 | URL | `https?://`, `\bwww\.` |
-| exploitation | `\bexploit\w*`, `\bin the wild\b`, `\bzero-day\b`, `\b0-day\b` |
 
 These rules are also the defence against prompt injection in advisory text. `render.py` still escapes the summary with `_h()`.
 
@@ -364,22 +390,23 @@ These rules are also the defence against prompt injection in advisory text. `ren
 
 ### Latest technical information (checked 2026-12-26)
 
-- **Mistral:** `POST https://api.mistral.ai/v1/chat/completions`, `Authorization: Bearer`; `json_object`, `temperature: 0` and `max_tokens` are documented; `content` is a string in the documented examples. `mistral-small-latest` is used as an example name here: confirm that it exists when recording.
+- **Mistral:** `POST https://api.mistral.ai/v1/chat/completions`, `Authorization: Bearer`; `json_object` and `max_tokens` are documented. Checked live 2026-12-26: `mistral-small-latest` returns `content` as a string; the reasoning model `mistral-5-nano` rejects an explicit `temperature` (HTTP 400, "temperature is controlled by reasoning_effort for this model; omit it or use 1.0") and returns `content` as an array of parts (thinking, then text). Both content shapes are handled.
 - **Ollama:** `/v1/chat/completions` documents JSON mode, `temperature` and `max_tokens`. No key needed locally.
 - **vLLM:** `json_schema` is documented; `json_object` was not found on the page read. Not tested.
 - Nothing was tested against a live API. Installed: httpx 0.28.1, pydantic 2.14.3, SQLAlchemy 2.1.8, Alembic 1.20.1, respx 0.23.1.
 
-### Open questions (defaults in the story, to confirm before dev)
+### Open questions (decided 2026-12-26 with Cyprien)
 
-1. **Preview pass.** With the LLM on, planning runs twice per cycle, the first time rolled back. It amends the "exactly one transaction per run" wording (still one commit). Alternative: decide in one transaction and enrich in the next cycle, which delays items and is refused by FR-32.
-2. **Group members are not enriched.** Their body shows neither a description nor a code, so a call would buy nothing visible. The epic's "when it is decided" reads wider for `classify`. Alternative: classify members too, at the cost of the budget during bursts.
-3. **`llm.classify` defaults to `true`** once the LLM is enabled; the epic gives no default. Alternative: `false`, a second opt-in.
-4. **Exploitation wording is strict:** any form of "exploit" rejects the summary, even "an attacker can exploit". Safer, but it costs some summaries. Watch `llm.rejected` after enabling. Alternative: reject only claims ("exploited in the wild", "actively exploited").
+1. **Preview pass.** DECIDED: keep the preview pass. With the LLM on, planning runs twice per cycle, the first time rolled back. It amends the "exactly one transaction per run" wording (still one commit).
+2. **Group members get a summary.** DECIDED: add a summary for all members in a sentence. Group items receive one AI summary covering all members, replacing the story default of no enrichment for group members. **Split recorded 2026-12-27:** implemented as story 6.5 (`6-5-group-level-ai-summaries.md`, epics.md), not in this story.
+3. **`llm.classify` defaults to `true`** once the LLM is enabled. DECIDED: confirmed, classify is on by default when the LLM is enabled.
+4. **Exploitation wording is relaxed.** DECIDED: if summary is enabled, make a summary even if exploitation is mentioned. The strict "any form of exploit rejects" rule is dropped; summaries are generated regardless of exploitation wording.
 5. **Rejected answers are cached,** so a bad answer is not paid for twice; a prompt version bump asks again. Failures are not cached.
 6. **On shutdown, items publish without enrichment** and stay so. Alternative: roll the run back and refetch at the next start.
 7. **Limits:** 30 s per completion, 50 calls per run, 4 at a time, 5 minutes per phase. Only the first two are settings.
 8. **Unquoted `off` is refused** with a hint, as for `min_version`. Alternative: accept `false` as `off`, which the JSON Schema would then have to allow.
 9. **`json_object` mode only.** A provider that refuses it gives failures, never blocked items. Alternative: a setting for the response format.
+10. **Optional `llm.reasoning_effort` pass-through.** DEFERRED 2026-12-27 (Cyprien): not implemented; recorded in `deferred-work.md` ("Deferred from: story 6.3 live debugging with mistral-5-nano") with the probe data and what reviving it would take.
 
 ### Project Structure Notes
 
@@ -407,6 +434,12 @@ These rules are also the defence against prompt injection in advisory text. `ren
 ### Completion Notes List
 
 - Ultimate context engine analysis completed - comprehensive developer guide created (create-story, 2026-12-26; defaults recorded under "Open questions").
+- Implementation completed 2026-12-26 (dev-story). Tasks 1-9, 11 done; Task 10 partially done (CHANGELOG + configuration.md; operations.md, README, architecture.md, project-context.md not yet updated). All 1553 tests pass, 8 import-linter contracts kept, ty clean. 14 commits on `story-6-3-llm-foundation-ai-summary-and-classification`.
+- Open question decisions (confirmed by Cyprien 2026-12-26): 1) preview pass kept; 2) group members get a summary in a sentence (not yet implemented — group-level summary is a follow-up); 3) `llm.classify` defaults to `true`; 4) exploitation wording relaxed (summaries generated even when exploitation is mentioned).
+- Recorded 3 fixtures from the real Mistral API (summary, classify, classify NONE) using `scripts/record_llm_fixtures.py` with `CVESTREAM_LLM__API_KEY_FILE=./APIKEY`.
+- Known gaps vs. the story spec at review time: group-level summaries (open question 2, split to story 6.5); Task 10 documentation partially done; no dedicated pipeline enrichment tests with a fake Enricher; no app-level tests for LoopEnricher.
+- Code review (PR wixyvir/cvestream#68, findings in the Review Findings section): all 21 patch findings applied and the decision resolved (base_url validated only when enabled) in the review-fix commits; the missing tests were added (51 new tests, 1604 passing).
+- Marked done 2026-12-27: review fixes applied and gated (1615 tests), a strict-mode bug found in use (products[].summary never validated from YAML) fixed, an endpoint-level `summary` setting added (resolution: entry > endpoint > global), and the runtime configured locally with Mistral 5 Nano (`mistral-5-nano`, public preview) for the bi-platform endpoint — gitignored settings.yaml/endpoints.yaml, key via CVESTREAM_LLM__API_KEY_FILE=./APIKEY.
 
 ### File List
 

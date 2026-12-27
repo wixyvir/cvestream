@@ -6,8 +6,10 @@ from pathlib import Path
 import pytest
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, ValidationError
 
+from cvestream.domain.endpoint import SummaryMode
 from cvestream.errors import CvestreamError
 from cvestream.settings import (
+    LlmSettings,
     Settings,
     SettingsError,
     _load,
@@ -473,3 +475,85 @@ def test_render_unknown_yaml_key_is_rejected(tmp_path: Path) -> None:
     path = _write_yaml(tmp_path, "render:\n  colour: red\n")
     with pytest.raises(ValidationError):
         load_settings(_env(CVESTREAM_SETTINGS_FILE=str(path)))
+
+
+# --- LLM settings (story 6.3, AC 2, AC 16) --------------------------------------
+
+
+def test_llm_is_off_by_default() -> None:
+    settings = load_settings({})
+    assert settings.llm.enabled is False
+    assert settings.llm.classify is True
+    assert settings.llm.summary == SummaryMode.ON_OVERFLOW
+    assert settings.llm.api_key is None
+
+
+def test_llm_enabled_needs_base_url_and_model() -> None:
+    with pytest.raises(ValidationError, match="base_url is required"):
+        LlmSettings(enabled=True, model="m")
+    with pytest.raises(ValidationError, match="model is required"):
+        LlmSettings(enabled=True, base_url="https://api.mistral.ai/v1")
+
+
+def test_llm_base_url_must_be_http() -> None:
+    with pytest.raises(ValidationError, match="must be http"):
+        LlmSettings(enabled=True, base_url="ftp://example.com", model="m")
+
+
+def test_llm_base_url_must_include_a_host() -> None:
+    for url in ("https://", "https:///v1"):
+        with pytest.raises(ValidationError, match="must include a host"):
+            LlmSettings(enabled=True, base_url=url, model="m")
+
+
+def test_llm_base_url_refuses_user_info_query_and_fragment() -> None:
+    with pytest.raises(ValidationError, match="must not carry user info"):
+        LlmSettings(enabled=True, base_url="https://u:p@example.com", model="m")
+    with pytest.raises(ValidationError, match="must not carry a query"):
+        LlmSettings(enabled=True, base_url="https://example.com?v=1", model="m")
+    with pytest.raises(ValidationError, match="must not carry a query"):
+        LlmSettings(enabled=True, base_url="https://example.com#f", model="m")
+
+
+def test_llm_base_url_error_never_echoes_the_url() -> None:
+    # The URL may carry a password; it must not appear in the message.
+    with pytest.raises(ValidationError) as exc_info:
+        LlmSettings(enabled=True, base_url="http://u:secret@[bad", model="m")
+    assert "secret" not in str(exc_info.value)
+
+
+def test_llm_base_url_is_not_validated_while_disabled() -> None:
+    # Review decision: validation runs only when the LLM is enabled.
+    settings = LlmSettings(enabled=False, base_url="not a url")
+    assert settings.base_url == "not a url"
+
+
+def test_llm_summary_unquoted_off_is_refused() -> None:
+    # PyYAML reads unquoted `off` as False (AC 16).
+    with pytest.raises(ValidationError, match="quoted string"):
+        LlmSettings.model_validate({"summary": False})
+
+
+def test_llm_api_key_comes_from_a_file(tmp_path: Path) -> None:
+    key_file = tmp_path / "apikey"
+    key_file.write_text("secret-key\n")
+    settings = load_settings({"CVESTREAM_LLM__API_KEY_FILE": str(key_file)})
+    assert settings.llm.api_key is not None
+    assert settings.llm.api_key.get_secret_value() == "secret-key"
+
+
+def test_llm_timeout_and_budget_are_bounded() -> None:
+    with pytest.raises(ValidationError):
+        LlmSettings(
+            enabled=True,
+            base_url="https://example.com",
+            model="m",
+            timeout=timedelta(seconds=121),
+        )
+    with pytest.raises(ValidationError):
+        LlmSettings(
+            enabled=True,
+            base_url="https://example.com",
+            model="m",
+            max_calls_per_run=0,
+        )

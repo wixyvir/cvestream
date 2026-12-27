@@ -25,7 +25,7 @@ from pydantic import (
     model_validator,
 )
 
-from cvestream.domain.endpoint import Endpoint, ProductEntry, Rules
+from cvestream.domain.endpoint import Endpoint, ProductEntry, Rules, SummaryMode
 from cvestream.domain.version import parse_version
 
 SCHEMA_VERSION = 1
@@ -104,6 +104,20 @@ _EXACT_CONTRADICTION: dict[str, Any] = {
 }
 
 
+def _summary_mode(value: object) -> object:
+    """Coerce a YAML `summary` value to the enum; refuse unquoted `off`.
+
+    Strict mode wants the enum instance, not the raw string. PyYAML reads
+    an unquoted `off` as the boolean False, which is refused with a hint.
+    """
+    if isinstance(value, bool):
+        msg = "must be a quoted string (YAML reads off as false)"
+        raise ValueError(msg)
+    if isinstance(value, str):
+        return SummaryMode(value)
+    return value
+
+
 class ProductEntryConfig(BaseModel):
     model_config = ConfigDict(**_CONFIG, json_schema_extra=_EXACT_CONTRADICTION)
 
@@ -146,6 +160,14 @@ class ProductEntryConfig(BaseModel):
             "match_description: true."
         ),
     )
+    summary: SummaryMode | None = Field(
+        default=None,
+        description=(
+            "AI summary mode for items matching this entry (story 6.3): "
+            "'off', 'on_overflow' or 'always'. Null (the default) inherits "
+            "llm.summary from the settings. Quote 'off': YAML reads it as false."
+        ),
+    )
 
     @field_validator("min_version", mode="before")
     @classmethod
@@ -154,6 +176,11 @@ class ProductEntryConfig(BaseModel):
             msg = "must be a quoted string (YAML reads 8.10 as the number 8.1)"
             raise ValueError(msg)
         return value
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _quoted_summary(cls, value: object) -> object:
+        return _summary_mode(value)
 
     @model_validator(mode="after")
     def _exact_contradiction(self) -> ProductEntryConfig:
@@ -205,6 +232,7 @@ def _to_product(item: str | ProductEntryConfig) -> ProductEntry:
         min_version=parse_version(item.min_version) if item.min_version else None,
         match_description=item.match_description,
         exact=item.exact,
+        summary=item.summary,
     )
 
 
@@ -253,6 +281,15 @@ class EndpointConfig(BaseModel):
             "No effect without require_score."
         ),
     )
+    summary: SummaryMode | None = Field(
+        default=None,
+        description=(
+            "AI summary mode for every item of this endpoint (story 6.3): "
+            "'off', 'on_overflow' or 'always'. Null (the default) inherits "
+            "llm.summary from the settings; a product entry's own summary "
+            "wins over this. Quote 'off': YAML reads it as false."
+        ),
+    )
     token: FeedToken = Field(
         repr=False,
         description=(
@@ -269,6 +306,11 @@ class EndpointConfig(BaseModel):
             "An endpoint without products matches nothing."
         ),
     )
+
+    @field_validator("summary", mode="before")
+    @classmethod
+    def _quoted_summary(cls, value: object) -> object:
+        return _summary_mode(value)
 
     @model_validator(mode="after")
     def _unique_product_names(self) -> EndpointConfig:
@@ -302,6 +344,7 @@ class EndpointConfig(BaseModel):
                 cert_eu_early_warning=self.cert_eu_early_warning,
             ),
             enabled=self.enabled,
+            summary=self.summary,
         )
 
 

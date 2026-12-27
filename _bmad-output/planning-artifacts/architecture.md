@@ -182,7 +182,7 @@ _All versions verified online on 2026-10-26._
 cvestream:v1:schema                   "1"
 cvestream:v1:revision                 integer, INCR by every writer
 cvestream:v1:endpoints                SET of endpoint ids
-cvestream:v1:endpoint:{id}            JSON {name, enabled, min_cvss, kev_only, require_score, group_by_product, cert_eu_early_warning, llm_context}
+cvestream:v1:endpoint:{id}            JSON {name, enabled, min_cvss, kev_only, require_score, group_by_product, cert_eu_early_warning, summary, llm_context}
 cvestream:v1:endpoint:{id}:products   JSON [{name, aliases[], exclude[], min_version, match_description, exact, summary, llm_context}]
 cvestream:v1:token:{id}               feed token (plaintext; own namespace so connector ACLs do not cover it)
 ```
@@ -218,14 +218,14 @@ Rules (story 1.6): every enabled endpoint is rendered at every run, inside the r
 ### LLM enrichment (epic 6)
 
 - **Optional, off by default, fail-open.** Every task returns a value or `None`. A failure, a timeout or a spent per-run budget never raises out of the pipeline and never delays or blocks an item (FR-32, NFR-1).
-- **Package `cvestream.llm`** (layer `config | sources | state`): `client.py` (chat completions through `cvestream.http`, Pydantic response models), `tasks.py` (one prompt per task, each with a version; output validation). No direct httpx import.
-- **Flow:** match → read cached verdicts → `Enricher` port for the missing ones (the pipeline thread submits coroutines to the running loop through `app/` and waits with a timeout) → `State.transaction()`: decide, write verdicts, publications and suppressions → render. No LLM call ever happens while the transaction is open.
+- **Package `cvestream.llm`** (layer `config | sources | state`): `client.py` (chat completions through `cvestream.http`, Pydantic response models; the request carries no `temperature` — reasoning models reject it with HTTP 400 — and caps `max_tokens` at 2000 so reasoning tokens fit, and `content` is read as a string or as an array of parts whose text parts are concatenated), `tasks.py` (one prompt per task, each with a version; output validation). No direct httpx import.
+- **Flow:** match → preview pass (the same planning code in `State.preview()`, always rolled back) → read cached verdicts → `Enricher` port for the missing ones (the pipeline thread submits coroutines to the running loop through `app/` and waits with a timeout) → `State.transaction()`: decide, write verdicts, publications and suppressions → render. No LLM call ever happens while a transaction is open.
 - **Determinism:** `llm_verdict` (task, vulnerability, input hash, prompt version, model, output, created_at) is both the cache and the audit trail. A publication references the verdicts it used, and they are never regenerated for it. A later answer never re-publishes an item.
 - **Tasks:**
   - `classify`: closed code list, only when the deterministic chain gives `None` (story 6.3).
   - `summary`: one per vulnerability and description hash, shared by every endpoint; a new one only for an `[UPDATE]` item whose description changed (story 6.3).
   - `context`: per endpoint context; KEV annotate-only; drops recorded in `suppression` (story 6.4).
-- **Never from the LLM:** versions, fixed releases, scores, CVE IDs, exploitation status. Summary output containing them is rejected.
+- **Never from the LLM:** versions, fixed releases, scores, CVE IDs, exploitation status — those are facts from the sources, and summary output containing version-like tokens, identifiers or URLs is rejected. Exploitation wording is allowed in a summary (decision 2026-12-26, story 6.3 open question 4): a summary is generated even when exploitation is mentioned; exploitation status itself still never comes from the LLM.
 - **Egress (NFR-7):** direct connection, as for every outbound call (no proxy support). Advisory text is sent for every task. An endpoint's context descriptor and its matched product names are sent only for `context`.
 
 ### Authentication & Security

@@ -82,6 +82,37 @@ render:
   # Env: CVESTREAM_RENDER__DESCRIPTION_MAX_CHARS
   description_max_chars: 350
 
+# Optional LLM enrichment (story 6.3). Off by default: with enabled: false,
+# nothing changes (no request, no extra database pass, byte-identical feeds).
+# llm:
+#   # Turn the LLM on. Requires base_url and model.
+#   # Env: CVESTREAM_LLM__ENABLED
+#   enabled: false
+#   # Provider base URL, including the version path (no trailing slash needed).
+#   # Use HTTPS beyond localhost. No user info, query or fragment.
+#   # Env: CVESTREAM_LLM__BASE_URL
+#   base_url: https://api.mistral.ai/v1
+#   # Model name, sent as is (1 to 200 characters).
+#   # Env: CVESTREAM_LLM__MODEL
+#   model: mistral-small-latest
+#   # Optional API key (Ollama needs none). Secret: prefer the file form.
+#   # Env: CVESTREAM_LLM__API_KEY, or CVESTREAM_LLM__API_KEY_FILE=/path/to/file
+#   # api_key: ...
+#   # One completion, retries included: > 0 and at most 120 seconds.
+#   # Env: CVESTREAM_LLM__TIMEOUT
+#   timeout: PT30S
+#   # Maximum completions per run, 1 to 1000.
+#   # Env: CVESTREAM_LLM__MAX_CALLS_PER_RUN
+#   max_calls_per_run: 50
+#   # When to ask for an AI summary: "off", "on_overflow" (only when the shown
+#   # description is longer than render.description_max_chars) or "always".
+#   # Quote "off": YAML reads it as false.
+#   # Env: CVESTREAM_LLM__SUMMARY
+#   summary: on_overflow
+#   # Ask for an impact code when KEV gives none. No effect while disabled.
+#   # Env: CVESTREAM_LLM__CLASSIFY
+#   classify: true
+
 sources:
   # Polling settings per source: euvd, cisa_kev, cert_eu.
   euvd:

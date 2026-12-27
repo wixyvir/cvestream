@@ -1,4 +1,5 @@
 import xml.etree.ElementTree as ET
+from collections.abc import Callable, Sequence
 from dataclasses import replace
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -15,7 +16,13 @@ from cvestream.domain.classification import (
     ImpactCode,
     ImpactSource,
 )
-from cvestream.domain.endpoint import Endpoint, ProductEntry, Rules
+from cvestream.domain.endpoint import Endpoint, ProductEntry, Rules, SummaryMode
+from cvestream.domain.enrichment import (
+    Answer,
+    EnrichmentRequest,
+    LlmTask,
+    input_hash,
+)
 from cvestream.domain.matcher import PassThrough
 from cvestream.domain.model import (
     AffectedProduct,
@@ -27,6 +34,7 @@ from cvestream.domain.model import (
 )
 from cvestream.domain.publication import PublicationDecision
 from cvestream.http import HttpClient
+from cvestream.pipeline.enrich import Enrichment, EnrichmentResult
 from cvestream.pipeline.run import (
     RunResult,
     SourceBatch,
@@ -52,13 +60,16 @@ def _endpoint(
     *,
     enabled: bool = True,
     group_by_product: bool = False,
+    summary: SummaryMode | None = None,
+    entry_summary: SummaryMode | None = None,
 ) -> Endpoint:
     return Endpoint(
         id=endpoint_id,
         name=endpoint_id,
-        products=(ProductEntry(name=product),),
+        products=(ProductEntry(name=product, summary=entry_summary),),
         rules=Rules(group_by_product=group_by_product),
         enabled=enabled,
+        summary=summary,
     )
 
 
@@ -421,11 +432,21 @@ def test_a_failure_rolls_everything_back(
         published_at: datetime,
         *,
         group_guid: str | None = None,
+        summary_verdict_id: int | None = None,
+        impact_verdict_id: int | None = None,
     ) -> None:
         calls.append(decision.endpoint_id)
         if len(calls) == 2:
             raise RuntimeError("disk full")
-        original(self, vulnerability_id, decision, published_at, group_guid=group_guid)
+        original(
+            self,
+            vulnerability_id,
+            decision,
+            published_at,
+            group_guid=group_guid,
+            summary_verdict_id=summary_verdict_id,
+            impact_verdict_id=impact_verdict_id,
+        )
 
     monkeypatch.setattr(Repository, "add_publication", flaky)
     with pytest.raises(RuntimeError, match="disk full"):
@@ -1341,7 +1362,7 @@ def test_the_description_counter_counts_single_items_only(
     burst = run(state, grouped, [_batch(*_euvd_records(fake_clock, 3))], fake_clock)
     assert len(burst.decisions) == 3
     # group members are not counted
-    assert burst.description == {"verbatim": 0, "truncated": 0}
+    assert burst.description == {"verbatim": 0, "truncated": 0, "summary": 0}
     fake_clock.advance(timedelta(minutes=15))
     single = run(
         state,
@@ -1350,7 +1371,7 @@ def test_the_description_counter_counts_single_items_only(
         fake_clock,
     )
     assert _kinds(single) == [("team-php", "new")]
-    assert single.description == {"verbatim": 1, "truncated": 0}
+    assert single.description == {"verbatim": 1, "truncated": 0, "summary": 0}
     # a decision without any description is not counted either
     fake_clock.advance(timedelta(minutes=15))
     no_description = replace(
@@ -1359,7 +1380,7 @@ def test_the_description_counter_counts_single_items_only(
     )
     bare = run(state, _snapshot(_endpoint()), [_batch(no_description)], fake_clock)
     assert _kinds(bare) == [("team-php", "new")]
-    assert bare.description == {"verbatim": 0, "truncated": 0}
+    assert bare.description == {"verbatim": 0, "truncated": 0, "summary": 0}
 
 
 def test_the_rendered_feed_shows_the_code_and_the_provenance(
@@ -1505,3 +1526,406 @@ def test_a_stated_cert_eu_score_lifts_require_score_without_the_opt_in(
     )
     assert _kinds(result) == [("team-php", "new")]
     assert result.held_back == {"team-php": 0}
+
+
+# --- LLM enrichment (story 6.3) -------------------------------------------------
+
+
+class _FakeEnricher:
+    """The Enricher port with scripted answers; no HTTP, no event loop."""
+
+    def __init__(
+        self,
+        answers: dict[tuple[LlmTask, str], Answer] | None = None,
+        *,
+        model: str = "m",
+        versions: dict[LlmTask, int] | None = None,
+        on_enrich: Callable[[], None] | None = None,
+    ) -> None:
+        self.model = model
+        self._versions = versions or {LlmTask.CLASSIFY: 1, LlmTask.SUMMARY: 1}
+        self._answers = answers or {}
+        self._on_enrich = on_enrich
+        self.calls = 0
+        self.requests: list[EnrichmentRequest] = []
+
+    def prompt_version(self, task: LlmTask) -> int:
+        return self._versions[task]
+
+    def enrich(self, requests: Sequence[EnrichmentRequest]) -> EnrichmentResult:
+        self.calls += 1
+        self.requests.extend(requests)
+        if self._on_enrich is not None:
+            self._on_enrich()
+        return EnrichmentResult(answers=dict(self._answers), calls=len(requests))
+
+
+def _enrichment(
+    enricher: _FakeEnricher,
+    *,
+    summary: SummaryMode = SummaryMode.OFF,
+    classify: bool = True,
+) -> Enrichment:
+    return Enrichment(enricher=enricher, summary=summary, classify=classify)
+
+
+def _ih(text: str = "A flaw") -> str:
+    """The input hash of the default test description."""
+    return input_hash(text)
+
+
+def test_llm_off_makes_no_call_and_writes_no_verdict(
+    state: State, fake_clock: FakeClock
+) -> None:
+    result = run(state, _snapshot(_endpoint()), [_batch(_euvd(fake_clock))], fake_clock)
+    assert result.llm == {
+        "calls": 0,
+        "cache_hits": 0,
+        "failures": 0,
+        "budget_exhausted": 0,
+    }
+    assert _count(state, schema.llm_verdict) == 0
+
+
+def test_an_accepted_classify_answer_applies_the_code_and_stores_the_verdict(
+    state: State, fake_clock: FakeClock
+) -> None:
+    enricher = _FakeEnricher({(LlmTask.CLASSIFY, _ih()): Answer("RCE", True)})
+    result = run(
+        state,
+        _snapshot(_endpoint()),
+        [_batch(_euvd(fake_clock))],
+        fake_clock,
+        enrichment=_enrichment(enricher),
+    )
+    decision = result.decisions[0]
+    assert decision.impact.code is ImpactCode.RCE
+    assert decision.impact.source is ImpactSource.LLM
+    assert decision.impact.evidence == "m v1"
+    assert result.llm["calls"] == 1
+    with state.transaction() as repo:
+        verdict = repo._connection.execute(select(schema.llm_verdict)).one()
+        publication = repo._connection.execute(select(schema.publication)).one()
+    assert verdict.task == "classify"
+    assert verdict.output == "RCE"
+    assert publication.impact_verdict_id == verdict.id
+
+
+def test_an_accepted_summary_is_stored_referenced_and_rendered(
+    state: State, fake_clock: FakeClock
+) -> None:
+    enricher = _FakeEnricher({(LlmTask.SUMMARY, _ih()): Answer("Plain words", True)})
+    result = run(
+        state,
+        _snapshot(_endpoint()),
+        [_batch(_euvd(fake_clock))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    xml = result.feeds["team-php"].xml
+    assert b"Summary (AI):" in xml
+    assert b"Plain words" in xml
+    assert result.description == {"verbatim": 0, "truncated": 0, "summary": 1}
+    with state.transaction() as repo:
+        publication = repo._connection.execute(select(schema.publication)).one()
+        assert publication.summary_verdict_id is not None
+
+
+def test_a_rejected_answer_is_stored_but_never_referenced(
+    state: State, fake_clock: FakeClock
+) -> None:
+    enricher = _FakeEnricher(
+        {(LlmTask.SUMMARY, _ih()): Answer("See https://x.test", False, "url")}
+    )
+    result = run(
+        state,
+        _snapshot(_endpoint()),
+        [_batch(_euvd(fake_clock))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    # The item falls back to story 6.2's rendering.
+    assert b"Summary (AI):" not in result.feeds["team-php"].xml
+    assert result.description == {"verbatim": 1, "truncated": 0, "summary": 0}
+    with state.transaction() as repo:
+        verdict = repo._connection.execute(select(schema.llm_verdict)).one()
+        publication = repo._connection.execute(select(schema.publication)).one()
+    assert verdict.is_accepted is False
+    assert verdict.output == "See https://x.test"  # rejected text kept (AC 7)
+    assert publication.summary_verdict_id is None
+
+
+def test_the_pipeline_fail_open_publishes_without_enrichment(
+    state: State, fake_clock: FakeClock
+) -> None:
+    enricher = _FakeEnricher()  # no answers: every completion failed
+    result = run(
+        state,
+        _snapshot(_endpoint()),
+        [_batch(_euvd(fake_clock))],
+        fake_clock,
+        enrichment=_enrichment(enricher),
+    )
+    assert _kinds(result) == [("team-php", "new")]
+    assert result.decisions[0].impact.code is None
+    assert _count(state, schema.llm_verdict) == 0
+
+
+def test_no_llm_call_happens_while_a_transaction_is_open(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # AC 8: during enrich() the preview pass has rolled back and released
+    # the write lock — a write here proves no transaction is open.
+    def check() -> None:
+        with state.transaction() as repo:
+            repo.set_cursor("probe", "x", fake_clock.now())
+
+    enricher = _FakeEnricher(
+        {(LlmTask.CLASSIFY, _ih()): Answer("RCE", True)}, on_enrich=check
+    )
+    run(
+        state,
+        _snapshot(_endpoint()),
+        [_batch(_euvd(fake_clock))],
+        fake_clock,
+        enrichment=_enrichment(enricher),
+    )
+    assert enricher.calls == 1
+    assert _count(state, schema.source_record) == 1
+
+
+def test_a_later_run_reuses_the_stored_verdict_without_a_call(
+    state: State, fake_clock: FakeClock
+) -> None:
+    enricher = _FakeEnricher({(LlmTask.CLASSIFY, _ih()): Answer("RCE", True)})
+    snapshot = _snapshot(_endpoint())
+    run(
+        state,
+        snapshot,
+        [_batch(_euvd(fake_clock, score=5.0))],
+        fake_clock,
+        enrichment=_enrichment(enricher),
+    )
+    assert enricher.calls == 1
+    fake_clock.advance(timedelta(minutes=15))
+    second = run(
+        state,
+        snapshot,
+        [_batch(_euvd(fake_clock, score=9.8))],
+        fake_clock,
+        enrichment=_enrichment(enricher),
+    )
+    assert _kinds(second) == [("team-php", "band-critical")]
+    assert enricher.calls == 1  # no new call: the stored verdict is reused
+    assert second.llm["cache_hits"] == 1
+    # The update references the same verdict: frozen once published (AC 14).
+    with state.transaction() as repo:
+        rows = repo._connection.execute(select(schema.publication)).all()
+    assert len(rows) == 2
+    assert rows[0].impact_verdict_id == rows[1].impact_verdict_id
+
+
+def test_cache_hits_ignore_verdicts_created_by_this_run(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # Two endpoints publish the same vulnerability in one run: the second
+    # reuses the verdict the first just stored — reuse, not a cache hit.
+    enricher = _FakeEnricher({(LlmTask.CLASSIFY, _ih()): Answer("RCE", True)})
+    snapshot = _snapshot(_endpoint("team-php"), _endpoint("team-python"))
+    result = run(
+        state,
+        snapshot,
+        [_batch(_euvd(fake_clock))],
+        fake_clock,
+        enrichment=_enrichment(enricher),
+    )
+    assert _kinds(result) == [("team-php", "new"), ("team-python", "new")]
+    assert result.llm["calls"] == 1  # one completion for both (AC 11)
+    assert result.llm["cache_hits"] == 0
+    with state.transaction() as repo:
+        rows = repo._connection.execute(select(schema.publication)).all()
+    assert len(rows) == 2
+    assert rows[0].impact_verdict_id == rows[1].impact_verdict_id  # AC 11
+    assert _count(state, schema.llm_verdict) == 1
+
+
+def test_cache_hits_count_distinct_pairs_not_endpoints(
+    state: State, fake_clock: FakeClock
+) -> None:
+    enricher = _FakeEnricher({(LlmTask.CLASSIFY, _ih()): Answer("RCE", True)})
+    snapshot = _snapshot(_endpoint("team-php"), _endpoint("team-python"))
+    run(
+        state,
+        snapshot,
+        [_batch(_euvd(fake_clock, score=5.0))],
+        fake_clock,
+        enrichment=_enrichment(enricher),
+    )
+    fake_clock.advance(timedelta(minutes=15))
+    second = run(
+        state,
+        snapshot,
+        [_batch(_euvd(fake_clock, score=9.8))],
+        fake_clock,
+        enrichment=_enrichment(enricher),
+    )
+    assert enricher.calls == 1
+    # One (vulnerability, task) pair reused by two endpoints counts once.
+    assert second.llm["cache_hits"] == 1
+
+
+def test_a_rejected_verdict_is_not_asked_again_with_the_same_version(
+    state: State, fake_clock: FakeClock
+) -> None:
+    enricher = _FakeEnricher(
+        {(LlmTask.CLASSIFY, _ih()): Answer("BOGUS", False, "unknown_code")}
+    )
+    snapshot = _snapshot(_endpoint())
+    run(
+        state,
+        snapshot,
+        [_batch(_euvd(fake_clock, score=5.0))],
+        fake_clock,
+        enrichment=_enrichment(enricher),
+    )
+    assert enricher.calls == 1
+    fake_clock.advance(timedelta(minutes=15))
+    second = run(
+        state,
+        snapshot,
+        [_batch(_euvd(fake_clock, score=9.8))],
+        fake_clock,
+        enrichment=_enrichment(enricher),
+    )
+    assert enricher.calls == 1  # the stored rejection is reused (AC 7)
+    assert second.llm["cache_hits"] == 1
+    assert second.decisions[0].impact.code is None  # rejected: no code applied
+
+
+def test_a_prompt_version_bump_asks_again_after_a_rejection(
+    state: State, fake_clock: FakeClock
+) -> None:
+    rejected = _FakeEnricher(
+        {(LlmTask.CLASSIFY, _ih()): Answer("BOGUS", False, "unknown_code")}
+    )
+    snapshot = _snapshot(_endpoint())
+    run(
+        state,
+        snapshot,
+        [_batch(_euvd(fake_clock, score=5.0))],
+        fake_clock,
+        enrichment=_enrichment(rejected),
+    )
+    fake_clock.advance(timedelta(minutes=15))
+    bumped = _FakeEnricher(
+        {(LlmTask.CLASSIFY, _ih()): Answer("DOS", True)},
+        versions={LlmTask.CLASSIFY: 2, LlmTask.SUMMARY: 1},
+    )
+    second = run(
+        state,
+        snapshot,
+        [_batch(_euvd(fake_clock, score=9.8))],
+        fake_clock,
+        enrichment=_enrichment(bumped),
+    )
+    assert bumped.calls == 1  # a new prompt version asks again (AC 7)
+    decision = second.decisions[0]
+    assert decision.impact.code is ImpactCode.DOS
+    assert decision.impact.evidence == "m v2"
+    assert _count(state, schema.llm_verdict) == 2
+
+
+def test_a_shared_text_does_not_starve_a_second_vulnerability(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # Regression: A has a stored verdict; B has the same description but no
+    # verdict of its own. A's cache hit must not mark the key as seen, or B
+    # would never get a request and would publish without a code.
+    first = _FakeEnricher({(LlmTask.CLASSIFY, _ih()): Answer("RCE", True)})
+    snapshot = _snapshot(_endpoint())
+    run(
+        state,
+        snapshot,
+        [_batch(_euvd(fake_clock, record_id="EUVD-2026-1", cve="CVE-2026-1001"))],
+        fake_clock,
+        enrichment=_enrichment(first),
+    )
+    fake_clock.advance(timedelta(minutes=15))
+    second_enricher = _FakeEnricher({(LlmTask.CLASSIFY, _ih()): Answer("DOS", True)})
+    result = run(
+        state,
+        snapshot,
+        [
+            _batch(
+                _euvd(
+                    fake_clock,
+                    record_id="EUVD-2026-1",
+                    cve="CVE-2026-1001",
+                    score=9.8,
+                ),
+                _euvd(
+                    fake_clock,
+                    record_id="EUVD-2026-2",
+                    cve="CVE-2026-2002",
+                    score=5.0,
+                ),
+            )
+        ],
+        fake_clock,
+        enrichment=_enrichment(second_enricher),
+    )
+    assert second_enricher.calls == 1  # B got a request; A did not
+    assert len(second_enricher.requests) == 1
+    decisions = {d.primary_id: d for d in result.decisions}
+    assert decisions["CVE-2026-1001"].impact.code is ImpactCode.RCE  # cached
+    assert decisions["CVE-2026-2002"].impact.code is ImpactCode.DOS  # fresh
+    assert _count(state, schema.llm_verdict) == 2
+
+
+def test_the_endpoint_summary_mode_applies_without_entry_overrides(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # Endpoint-level summary (story 6.3): one setting for the whole endpoint.
+    enricher = _FakeEnricher({(LlmTask.SUMMARY, _ih()): Answer("Plain words", True)})
+    result = run(
+        state,
+        _snapshot(_endpoint(summary=SummaryMode.ALWAYS)),
+        [_batch(_euvd(fake_clock))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.OFF, classify=False),
+    )
+    assert enricher.calls == 1
+    assert b"Summary (AI):" in result.feeds["team-php"].xml
+    assert result.description == {"verbatim": 0, "truncated": 0, "summary": 1}
+
+
+def test_an_entry_summary_overrides_the_endpoint_mode(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # Resolution order: entry > endpoint > global llm.summary.
+    enricher = _FakeEnricher({(LlmTask.SUMMARY, _ih()): Answer("Plain words", True)})
+    result = run(
+        state,
+        _snapshot(_endpoint(summary=SummaryMode.ALWAYS, entry_summary=SummaryMode.OFF)),
+        [_batch(_euvd(fake_clock))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    assert enricher.calls == 0  # the entry's off wins over endpoint and global
+    assert b"Summary (AI):" not in result.feeds["team-php"].xml
+    assert result.description == {"verbatim": 1, "truncated": 0, "summary": 0}
+
+
+def test_the_global_summary_applies_when_neither_entry_nor_endpoint_set(
+    state: State, fake_clock: FakeClock
+) -> None:
+    enricher = _FakeEnricher({(LlmTask.SUMMARY, _ih()): Answer("Plain words", True)})
+    result = run(
+        state,
+        _snapshot(_endpoint()),
+        [_batch(_euvd(fake_clock))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    assert enricher.calls == 1
+    assert b"Summary (AI):" in result.feeds["team-php"].xml

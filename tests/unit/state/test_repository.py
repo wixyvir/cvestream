@@ -11,6 +11,7 @@ from cvestream.domain.classification import (
     ImpactCode,
     ImpactSource,
 )
+from cvestream.domain.enrichment import LlmTask
 from cvestream.domain.matcher import PassThrough
 from cvestream.domain.model import Sourced, SourceRecord
 from cvestream.domain.publication import PublicationDecision
@@ -629,3 +630,143 @@ def test_publications_since_refuses_an_unknown_stored_code(state: State) -> None
         )
         with pytest.raises(schema.StateError, match="unknown impact code or source"):
             repo.publications_since(["e"], NOW)
+
+
+# --- LLM verdicts (story 6.3, AC 7, AC 14, AC 19) -----------------------------
+
+
+def test_find_verdict_exact_key_needs_the_same_model_and_version(
+    state: State,
+) -> None:
+    with state.transaction() as repo:
+        vid = _vulnerability(repo)
+        row_id = repo.add_verdict(
+            vid, LlmTask.SUMMARY, "h1", 1, "m1", "text", True, NOW
+        )
+        found = repo.find_verdict(
+            vid, LlmTask.SUMMARY, "h1", model="m1", prompt_version=1
+        )
+        assert found is not None
+        assert found.id == row_id
+        # A new model or prompt version asks again (AC 7).
+        assert (
+            repo.find_verdict(vid, LlmTask.SUMMARY, "h1", model="m2", prompt_version=1)
+            is None
+        )
+        assert (
+            repo.find_verdict(vid, LlmTask.SUMMARY, "h1", model="m1", prompt_version=2)
+            is None
+        )
+        assert (
+            repo.find_verdict(vid, LlmTask.CLASSIFY, "h1", model="m1", prompt_version=1)
+            is None
+        )
+        assert (
+            repo.find_verdict(vid, LlmTask.SUMMARY, "h2", model="m1", prompt_version=1)
+            is None
+        )
+
+
+def test_find_verdict_returns_a_rejected_exact_key_verdict(state: State) -> None:
+    # AC 7: a rejected answer is stored and not asked again with the same key.
+    with state.transaction() as repo:
+        vid = _vulnerability(repo)
+        repo.add_verdict(vid, LlmTask.SUMMARY, "h1", 1, "m", "bad text", False, NOW)
+        found = repo.find_verdict(
+            vid, LlmTask.SUMMARY, "h1", model="m", prompt_version=1
+        )
+        assert found is not None
+        assert found.is_accepted is False
+        assert found.output == "bad text"
+
+
+def test_find_verdict_prefers_the_published_verdict_whatever_its_version(
+    state: State,
+) -> None:
+    # AC 14: frozen once published, even when the model or version changed.
+    with state.transaction() as repo:
+        vid = _vulnerability(repo)
+        old_id = repo.add_verdict(vid, LlmTask.SUMMARY, "h1", 1, "m1", "old", True, NOW)
+        repo.add_publication(vid, _decision(), NOW, summary_verdict_id=old_id)
+        repo.add_verdict(vid, LlmTask.SUMMARY, "h1", 2, "m2", "new", True, NOW)
+        found = repo.find_verdict(
+            vid, LlmTask.SUMMARY, "h1", model="m2", prompt_version=2
+        )
+        assert found is not None
+        assert found.id == old_id
+
+
+def test_find_verdict_ignores_a_rejected_verdict_referenced_by_a_publication(
+    state: State,
+) -> None:
+    # Defensive: an old row may reference a rejected verdict; it must not
+    # block a re-ask with a new model or version (AC 7).
+    with state.transaction() as repo:
+        vid = _vulnerability(repo)
+        rejected_id = repo.add_verdict(
+            vid, LlmTask.SUMMARY, "h1", 1, "m1", "bad", False, NOW
+        )
+        repo.add_publication(vid, _decision(), NOW, summary_verdict_id=rejected_id)
+        assert (
+            repo.find_verdict(vid, LlmTask.SUMMARY, "h1", model="m2", prompt_version=2)
+            is None
+        )
+        # The exact key still finds the rejected row: not asked again.
+        found = repo.find_verdict(
+            vid, LlmTask.SUMMARY, "h1", model="m1", prompt_version=1
+        )
+        assert found is not None
+        assert found.id == rejected_id
+
+
+def test_add_verdict_cuts_the_output_to_1000_characters(state: State) -> None:
+    with state.transaction() as repo:
+        vid = _vulnerability(repo)
+        repo.add_verdict(vid, LlmTask.SUMMARY, "h1", 1, "m", "x" * 5000, False, NOW)
+        found = repo.find_verdict(
+            vid, LlmTask.SUMMARY, "h1", model="m", prompt_version=1
+        )
+        assert found is not None
+        assert found.output == "x" * 1000
+
+
+def test_publications_since_never_renders_a_rejected_summary(state: State) -> None:
+    with state.transaction() as repo:
+        vid = _vulnerability(repo)
+        bad_id = repo.add_verdict(vid, LlmTask.SUMMARY, "h1", 1, "m", "bad", False, NOW)
+        good_id = repo.add_verdict(
+            vid, LlmTask.SUMMARY, "h2", 1, "m", "Good text", True, NOW
+        )
+        repo.add_publication(vid, _decision(guid="g1"), NOW, summary_verdict_id=bad_id)
+        repo.add_publication(vid, _decision(guid="g2"), NOW, summary_verdict_id=good_id)
+        found = repo.publications_since(["e"], NOW - timedelta(days=1))["e"]
+        by_guid = {p.guid: p for p in found}
+        assert by_guid["g1"].summary is None  # rejected: never rendered
+        assert by_guid["g2"].summary is not None
+        assert by_guid["g2"].summary.text == "Good text"
+        assert by_guid["g2"].summary.model == "m"
+        assert by_guid["g2"].summary.prompt_version == 1
+
+
+def test_merge_vulnerabilities_keeps_verdicts_and_references(state: State) -> None:
+    # AC 19: the verdicts and the references to them survive a merge.
+    with state.transaction() as repo:
+        survivor = _vulnerability(repo)
+        absorbed = _vulnerability(repo)
+        verdict_id = repo.add_verdict(
+            absorbed, LlmTask.SUMMARY, "h1", 1, "m", "Text", True, NOW
+        )
+        repo.add_publication(
+            absorbed, _decision(guid="g-absorbed"), NOW, summary_verdict_id=verdict_id
+        )
+        repo.merge_vulnerabilities(survivor, [absorbed])
+        found = repo.find_verdict(
+            survivor, LlmTask.SUMMARY, "h1", model="m", prompt_version=1
+        )
+        assert found is not None
+        assert found.id == verdict_id
+        publications = repo.publications_since(["e"], NOW - timedelta(days=1))["e"]
+        assert len(publications) == 1
+        assert publications[0].vulnerability_id == survivor
+        assert publications[0].summary is not None
+        assert publications[0].summary.text == "Text"

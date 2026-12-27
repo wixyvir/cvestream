@@ -62,6 +62,18 @@
           "title": "Cert Eu Early Warning",
           "type": "boolean"
         },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SummaryMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "AI summary mode for every item of this endpoint (story 6.3): 'off', 'on_overflow' or 'always'. Null (the default) inherits llm.summary from the settings; a product entry's own summary wins over this. Quote 'off': YAML reads it as false."
+        },
         "token": {
           "description": "Secret that gives access to the feed, unique across endpoints: 32 to 128 URL-safe characters (A-Z a-z 0-9 _ -).",
           "pattern": "^[A-Za-z0-9_-]{32,128}$",
@@ -166,6 +178,18 @@
           "description": "Match only an affected product whose whole name equals the name or an alias (case-insensitive); vendor names and the description are never used for matching. Cannot be combined with match_description: true.",
           "title": "Exact",
           "type": "boolean"
+        },
+        "summary": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SummaryMode"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "default": null,
+          "description": "AI summary mode for items matching this entry (story 6.3): 'off', 'on_overflow' or 'always'. Null (the default) inherits llm.summary from the settings. Quote 'off': YAML reads it as false."
         }
       },
       "required": [
@@ -173,6 +197,16 @@
       ],
       "title": "ProductEntryConfig",
       "type": "object"
+    },
+    "SummaryMode": {
+      "description": "When an AI summary is asked for (story 6.3, FR-33).",
+      "enum": [
+        "off",
+        "on_overflow",
+        "always"
+      ],
+      "title": "SummaryMode",
+      "type": "string"
     }
   },
   "additionalProperties": false,

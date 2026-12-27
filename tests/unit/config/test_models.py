@@ -11,7 +11,7 @@ from cvestream.config.models import (
     EndpointConfig,
     ProductEntryConfig,
 )
-from cvestream.domain.endpoint import Endpoint, ProductEntry, Rules
+from cvestream.domain.endpoint import Endpoint, ProductEntry, Rules, SummaryMode
 
 Raw = dict[str, Any]
 
@@ -502,3 +502,67 @@ def test_same_product_name_in_two_endpoints_accepted() -> None:
 def test_disabled_endpoint_is_checked_too() -> None:
     data = _document(_endpoint(enabled=False, products=["php", "PHP"]))
     assert "products[1]: duplicate product name 'PHP'" in _message(data)
+
+
+# --- products[].summary (story 6.3, AC 16) --------------------------------------
+
+
+def test_summary_accepts_each_mode_from_yaml_strings() -> None:
+    # Strict mode wants the enum instance: the before-validator coerces.
+    for raw, expected in (
+        ("off", SummaryMode.OFF),
+        ("on_overflow", SummaryMode.ON_OVERFLOW),
+        ("always", SummaryMode.ALWAYS),
+    ):
+        entry = ProductEntryConfig(name="php", summary=raw)
+        assert entry.summary is expected
+
+
+def test_summary_defaults_to_none_and_maps_to_the_domain() -> None:
+    entry = ProductEntryConfig(name="php")
+    assert entry.summary is None
+    domain = _only_endpoint(
+        products=[{"name": "php"}, {"name": "gitlab", "summary": "always"}]
+    ).to_domain()
+    assert [e.summary for e in domain.products] == [None, SummaryMode.ALWAYS]
+
+
+def test_summary_unquoted_off_is_refused() -> None:
+    # PyYAML reads unquoted `off` as False (AC 16).
+    with pytest.raises(ValidationError, match="quoted string"):
+        ProductEntryConfig(name="php", summary=False)  # type: ignore[arg-type]
+
+
+def test_summary_unknown_value_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        ProductEntryConfig(name="php", summary="sometimes")  # type: ignore[arg-type]
+
+
+# --- endpoint-level summary (story 6.3) ------------------------------------------
+
+
+def test_endpoint_summary_accepts_each_mode() -> None:
+    for raw, expected in (
+        ("off", SummaryMode.OFF),
+        ("on_overflow", SummaryMode.ON_OVERFLOW),
+        ("always", SummaryMode.ALWAYS),
+    ):
+        endpoint = _only_endpoint(summary=raw)
+        assert endpoint.summary is expected
+
+
+def test_endpoint_summary_defaults_to_none_and_maps_to_the_domain() -> None:
+    assert _only_endpoint().summary is None
+    assert _only_endpoint().to_domain().summary is None
+    domain = _only_endpoint(summary="always").to_domain()
+    assert domain.summary is SummaryMode.ALWAYS
+
+
+def test_endpoint_summary_unquoted_off_is_refused() -> None:
+    with pytest.raises(ValidationError, match="quoted string"):
+        _only_endpoint(summary=False)
+
+
+def test_endpoint_summary_unknown_value_is_refused() -> None:
+    with pytest.raises(ValidationError):
+        _only_endpoint(summary="sometimes")

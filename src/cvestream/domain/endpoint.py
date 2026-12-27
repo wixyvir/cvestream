@@ -5,8 +5,17 @@ which keeps secrets out of domain objects, their `repr()` and the logs.
 """
 
 from dataclasses import dataclass
+from enum import StrEnum
 
 from packaging.version import Version
+
+
+class SummaryMode(StrEnum):
+    """When an AI summary is asked for (story 6.3, FR-33)."""
+
+    OFF = "off"
+    ON_OVERFLOW = "on_overflow"
+    ALWAYS = "always"
 
 
 @dataclass(frozen=True, slots=True)
@@ -22,6 +31,8 @@ class ProductEntry:
     # True: the whole affected-product name must equal the name or an alias;
     # vendor names and the description are never used.
     exact: bool = False
+    # AI summary mode (story 6.3); None = inherit from llm.summary.
+    summary: SummaryMode | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -46,3 +57,6 @@ class Endpoint:
     rules: Rules = Rules()
     # Ignored by the matcher: the pipeline skips disabled endpoints.
     enabled: bool = True
+    # AI summary mode for the whole endpoint (story 6.3); None inherits
+    # llm.summary from the settings. A product entry's own summary wins.
+    summary: SummaryMode | None = None

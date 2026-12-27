@@ -21,7 +21,7 @@ def _names(table: str) -> set[str]:
     return names
 
 
-def test_the_six_tables_exist() -> None:
+def test_the_seven_tables_exist() -> None:
     assert set(schema.metadata.tables) == {
         "vulnerability",
         "alias",
@@ -29,6 +29,7 @@ def test_the_six_tables_exist() -> None:
         "publication",
         "source_cursor",
         "feed_cache",
+        "llm_verdict",
     }
 
 

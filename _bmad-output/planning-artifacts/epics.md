@@ -933,3 +933,31 @@ so that the channel shows what concerns us.
 **Then** both say plainly that the descriptor and the matched product names are sent to the configured LLM provider. The daemon logs `config.llm_context_ignored` when an endpoint sets it while the LLM is disabled
 
 Documentation: `docs/configuration.md` (egress, shadow-mode advice), `docs/operations.md`, `docs/config-contract.md`, README, CHANGELOG.
+
+### Story 6.5: Group-level AI summaries
+
+Split from story 6.3 (open question 2, decided 2026-12-26; split recorded 2026-12-27, commit `8438311`). Story 6.3 deliberately enriches single items only; group items get one AI summary covering all members here.
+
+As a channel subscriber,
+I want a group item to say what the burst means in one sentence,
+so that a grouped item is as readable as a single one.
+
+**Acceptance criteria:**
+
+**Given** a group item published by story 5.2's grouping
+**When** the LLM is enabled and the effective summary mode asks for one
+**Then** one `group_summary` completion is made per group item (input: the members' shown descriptions), its verdict is stored in `llm_verdict` against a new nullable `group_guid` column (Alembic revision `0007`) and referenced by every member's publication row
+
+**Given** a stored group summary
+**When** the group item is rendered
+**Then** the body shows `Summary (AI): …` (at most 220 characters, the same content rules as a single summary) ahead of the member lines, and the provenance names the model and prompt version
+
+**Given** an LLM failure, a rejection or a spent budget
+**When** the group item is rendered
+**Then** it renders exactly as story 5.2 renders it today (fail-open)
+
+**Given** a published group item
+**When** the model, the prompt version or the settings change later
+**Then** the item keeps its stored summary (frozen, as for single items)
+
+Full spec: `_bmad-output/implementation-artifacts/6-5-group-level-ai-summaries.md`.

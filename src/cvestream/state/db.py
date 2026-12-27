@@ -129,6 +129,21 @@ class State:
             yield Repository(connection)
 
     @contextmanager
+    def preview(self) -> Generator[Repository]:
+        """A read-only planning pass: always rolls back, exception or not.
+
+        Used by the pipeline's LLM preview pass (story 6.3): the same planning
+        code runs inside this transaction, which never commits. The SQLite
+        write lock is released when the block ends, before any LLM call.
+        """
+        connection = self._get_engine().connect()
+        try:
+            yield Repository(connection)
+        finally:
+            connection.rollback()
+            connection.close()
+
+    @contextmanager
     def raw_sqlite_connection(self) -> Generator[sqlite3.Connection]:
         """The DBAPI connection of a SQLite database (backup API)."""
         if self.dialect != "sqlite":

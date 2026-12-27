@@ -71,3 +71,7 @@ See `planning-artifacts/sprint-change-proposal-2026-11-01-epic-2-scope.md`.
 ## Deferred from: code review of 2-2-source-drift-detection.md (2026-11-03)
 
 - **Workflow files are not linted in CI** (`.github/workflows/`): story 2.2 checked `source-drift.yml` by hand with actionlint (shellcheck included) and `zizmor --offline`, both clean. A later edit (a Dependabot bump of the pinned SHAs, a new step) is not checked. A `ci.yml` step or a separate job running both tools would catch template injection, unpinned actions and shell mistakes. Re-enter as a chore when the workflows change again.
+
+## Deferred from: story 6.3 live debugging with mistral-5-nano (2026-12-26, deferred 2026-12-27)
+
+- **Optional `llm.reasoning_effort` pass-through setting** (`src/cvestream/llm/client.py`, `src/cvestream/settings.py`): an opt-in setting, sent only when set, would let Mistral reasoning models cut thinking cost — probed live 2026-12-26 on a real advisory (vuln 34, summary task): 580 completion tokens at default effort vs 134 with `reasoning_effort: "low"`, both answers accepted. Provider-specific (Ollama/vLLM may reject the parameter), so it must stay opt-in; adding it means `LlmSettings` + `schemas/config-v1.json` regeneration + docs + tests in one commit. Deferred by Cyprien 2026-12-27: the shipped client (no `temperature`, `max_tokens` 2000, content parts parsed) works without it. Also open question 10 of `6-3-llm-foundation-ai-summary-and-classification.md`.

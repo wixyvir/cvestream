@@ -57,7 +57,7 @@ _Versions verified online on 2026-10-26 (architecture.md). Before adding any dep
 
 **State (SQLAlchemy Core):**
 - Tables only in `state/schema.py`; every query only in `state/repository.py`.
-- Exactly one `with state.transaction():` per pipeline run, covering decisions, publication rows, cursors and `feed_cache`. Opened only by `pipeline/run.py` (and `cli db`). No `commit()` anywhere else.
+- Exactly one `with state.transaction():` per pipeline run, covering decisions, publication rows, cursors and `feed_cache`. Opened only by `pipeline/run.py` (and `cli db`). No `commit()` anywhere else. With the LLM on, a preview pass runs the same planning code in `State.preview()` — a transaction that always rolls back and releases the write lock before any LLM call (story 6.3, AC 8).
 - Portable types only: `Boolean`, `JSON`, `Text`, `Integer`, `UTCDateTime` (rejects naive datetimes). No dialect SQL (`INSERT OR REPLACE`, `PRAGMA`, unchecked `RETURNING`). Upserts only via `_upsert()`. SQLite pragmas only in the SQLite connect event.
 - Alembic revisions `state/migrations/versions/NNNN_<verb>_<object>.py`, `render_as_batch=True`. Never edit a merged migration.
 - A new optional record field is written by `state/codec.py` only when set and read with `.get()`, so `CODEC_VERSION` and the content hash of records without it do not change (story 6.2). Never bump `CODEC_VERSION` for an additive field: every stored record would become unreadable.
@@ -83,7 +83,7 @@ _Versions verified online on 2026-10-26 (architecture.md). Before adding any dep
 
 **Settings:** pydantic-settings, prefix `CVESTREAM_`, nesting with `__`, secrets through `*_FILE` variables. Source interval ≤ 60 min (NFR-1). `sources.euvd.page_pause` (default 1.5 s, at most 60 s) paces EUVD paging below its gateway rate limit.
 
-**Logging (structlog):** events named `<area>.<past-participle>`, area ∈ {`app`, `source`, `pipeline`, `config`, `publish`, `feed`, `http`, `state`}. Standard fields: `source`, `endpoint_id`, `vuln_id`, `count`, `duration_ms`, `error_type`. One `cycle.summary` per run (token rule: see Security below).
+**Logging (structlog):** events named `<area>.<past-participle>`, area ∈ {`app`, `source`, `pipeline`, `config`, `publish`, `feed`, `http`, `state`, `llm`}. Standard fields: `source`, `endpoint_id`, `vuln_id`, `count`, `duration_ms`, `error_type`. The `llm` area (story 6.3) logs `llm.failed`, `llm.rejected` (with the rule name) and `llm.budget_exhausted`; never the key, the prompt or the answer. One `cycle.summary` per run (token rule: see Security below).
 
 ### Testing Rules
 
@@ -150,7 +150,9 @@ _Versions verified online on 2026-10-26 (architecture.md). Before adding any dep
 **LLM enrichment (epic 6):**
 - Off by default and fail-open: any failure or a spent budget gives `None`, and the item publishes.
 - Every answer is stored in `llm_verdict` (task, vulnerability, input hash, prompt version, model) and reused. A published item never gets a regenerated answer. Bump the prompt version whenever a prompt changes.
-- AI-written text and codes always carry `(AI)` in the first `<p>`. Numbers, versions, CVE IDs and exploitation status never come from the LLM.
+- The effective summary mode of an item resolves in this order: the first matched product entry's `summary`, else the endpoint's `summary`, else the global `llm.summary` (story 6.3).
+- AI-written text and codes always carry `(AI)` in the first `<p>`. Numbers, versions, CVE IDs and exploitation status never come from the LLM (exploitation status is a KEV fact). A summary may mention exploitation — the strict wording rule was dropped on 2026-12-26 (story 6.3, open question 4).
+- Malformed model output (invalid JSON, wrong shape, unencodable text) is a failure: `llm.failed`, nothing stored, asked again next run. A well-formed answer that breaks a content rule is rejected: stored with its text, not asked again with the same model and prompt version, never referenced from a publication.
 
 **Security:**
 - Never log a feed token or a full feed path; access logs carry `endpoint_id`. Unknown or revoked token → `404`, never `401`/`403`.
