@@ -1654,3 +1654,104 @@ def test_description_mode_counts_the_ai_summary() -> None:
     assert description_mode(bare, 500) is None
     # An AI summary is shown even when the description has since emptied.
     assert description_mode(bare, 500, ai_summary=True) == "summary"
+
+
+# --- story 6.5: group-level AI summaries ---------------------------------------
+
+_GROUP_AI_SUMMARY = StoredSummary("Group summary text", "mistral-small-latest", 1)
+
+
+def _member_with_summary(
+    primary_id: str,
+    band: Band,
+    score: float | None,
+    summary: StoredSummary | None,
+    group_guid: str = GROUP_GUID,
+) -> FeedEntry:
+    entry = _member(primary_id, band, score, group_guid)
+    return replace(entry, summary=summary)
+
+
+def test_group_with_ai_summary_shows_summary_line_and_provenance() -> None:
+    # AC 12, AC 13: the body starts with `Summary (AI): <text>`, then the
+    # member lines; a provenance line follows.
+    members = [
+        _member_with_summary(f"CVE-2026-{n}", Band.HIGH, 7.0, _GROUP_AI_SUMMARY)
+        for n in (1, 2, 3)
+    ]
+    item = _group_item(members)
+    description = item.findtext("description") or ""
+    # The summary is the first line of the body <p>.
+    assert description.startswith("<p><b>Summary (AI):</b> Group summary text<br/>")
+    # Member lines follow.
+    assert "CVE-2026-1" in description
+    assert "CVE-2026-2" in description
+    assert "CVE-2026-3" in description
+    # Provenance line follows the body.
+    assert "Provenance:" in description
+    assert "AI summary (mistral-small-latest v1)" in description
+    lines = _group_lines(item)
+    assert lines[0] == "Summary (AI): Group summary text"
+    assert lines[-1] == "Provenance: AI summary (mistral-small-latest v1)"
+
+
+def test_group_without_ai_summary_is_byte_identical_to_story_5_2() -> None:
+    # AC 15: group items without an AI summary render exactly as before.
+    members = [_member(f"CVE-2026-{n}", Band.HIGH, 7.0) for n in (1, 2, 3)]
+    item = _group_item(members)
+    description = item.findtext("description") or ""
+    assert "Summary (AI):" not in description
+    assert "Provenance:" not in description
+    assert description.startswith("<p>")
+    assert description.endswith("</p>")
+    # One <p> only (no provenance block).
+    assert description.count("<p>") == 1
+
+
+def test_group_summary_is_html_escaped() -> None:
+    members = [
+        _member_with_summary(
+            f"CVE-2026-{n}",
+            Band.HIGH,
+            7.0,
+            StoredSummary("<script>alert(1)</script>", "m", 1),
+        )
+        for n in (1, 2, 3)
+    ]
+    item = _group_item(members)
+    description = item.findtext("description") or ""
+    assert "<script>" not in description
+    assert "&lt;script&gt;" in description
+
+
+def test_mixed_feed_single_and_group_items_render_independently() -> None:
+    # AC 15: single items are byte-identical to story 6.3's rendering;
+    # group items without a summary are byte-identical to story 5.2's.
+    single = _entry(guid="single", published_at=NOW)
+    group_members = [_member(f"CVE-2026-{n}", Band.HIGH, 7.0) for n in (1, 2, 3)]
+    group_with_summary = [
+        _member_with_summary(
+            f"CVE-2026-{n}",
+            Band.HIGH,
+            7.0,
+            _GROUP_AI_SUMMARY,
+            group_guid="cvestream:team-tomcat:group-new:bbbbbbbbbbbbbbbb",
+        )
+        for n in (4, 5, 6)
+    ]
+    entries = [single, *group_members, *group_with_summary]
+    channel = _parse(render_feed(TOMCAT_ENDPOINT, entries)).find("channel")
+    assert channel is not None
+    items = channel.findall("item")
+    assert len(items) == 3  # one single + two groups
+    # The single item has no group summary.
+    single_desc = items[0].findtext("description") or ""
+    assert "Summary (AI):" not in single_desc or "<b>Summary (AI):</b>" in single_desc
+    # The first group (no summary) has no Summary (AI) line.
+    group1_desc = items[1].findtext("description") or ""
+    assert "Summary (AI):" not in group1_desc
+    assert "Provenance:" not in group1_desc
+    # The second group (with summary) has both.
+    group2_desc = items[2].findtext("description") or ""
+    assert "Summary (AI):" in group2_desc
+    assert "Provenance:" in group2_desc

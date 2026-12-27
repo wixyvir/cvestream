@@ -2244,3 +2244,32 @@ def test_group_summary_verdict_is_not_stored_when_llm_is_off(
     with state.transaction() as repo:
         publications = repo._connection.execute(select(schema.publication)).all()
     assert all(p.summary_verdict_id is None for p in publications)
+
+
+def test_group_summary_is_rendered_in_the_feed(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # AC 12, AC 13: the rendered group item shows the AI summary and the
+    # provenance line.
+    enricher = _FakeEnricher(
+        {
+            (LlmTask.GROUP_SUMMARY, _group_ih("A flaw", "A flaw", "A flaw")): Answer(
+                "Group summary text", True
+            )
+        },
+        model="mistral-small-latest",
+    )
+    result = run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    xml = result.feeds["team-php"].xml
+    assert b"Summary (AI):" in xml
+    assert b"Group summary text" in xml
+    assert b"Provenance:" in xml
+    assert b"AI summary (mistral-small-latest v1)" in xml
+    # The group counts as one rendered item.
+    assert result.feeds["team-php"].item_count == 1

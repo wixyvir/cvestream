@@ -787,9 +787,32 @@ def _member_line(entry: FeedEntry, endpoint: Endpoint) -> str:
 def _group_description(group: _Group, endpoint: Endpoint) -> str:
     """One `<p>` holding every member line, most severe first (Slack keeps
     only the first block-level elements). The title keeps the first member's
-    label; each line resolves its versions under its own member's label."""
+    label; each line resolves its versions under its own member's label.
+
+    With an accepted group summary (story 6.5), the body starts with
+    `Summary (AI): <text>` on its own line, before the member lines. All
+    members share the same verdict, so any member's `summary` resolves to
+    the same text; the first member's is read.
+    """
     lines = [_member_line(member, endpoint) for member in group.members]
+    summary = group.members[0].summary
+    if summary is not None:
+        lines.insert(0, _field("Summary (AI)", _h(summary.text)))
     return "<p>" + "<br/>\n".join(lines) + "</p>"
+
+
+def _group_provenance(group: _Group) -> str | None:
+    """The provenance line of a group item with an AI summary (story 6.5).
+
+    Simpler than for single items: just the model and prompt version. No
+    code part (groups don't have AI classification), no text source part.
+    `None` when the group has no AI summary.
+    """
+    summary = group.members[0].summary
+    if summary is None:
+        return None
+    ai_ref = f"{summary.model} v{summary.prompt_version}"
+    return f"<p>{_field('Provenance', _h(f'AI summary ({ai_ref})'))}</p>"
 
 
 def _group_item(channel: ET.Element, group: _Group, endpoint: Endpoint) -> None:
@@ -798,7 +821,11 @@ def _group_item(channel: ET.Element, group: _Group, endpoint: Endpoint) -> None:
     link = _link(_ordered_records(group.members[0].vulnerability))
     if link is not None:
         _text(item, "link", link)
-    _text(item, "description", _group_description(group, endpoint))
+    description = _group_description(group, endpoint)
+    provenance = _group_provenance(group)
+    if provenance is not None:
+        description += "\n" + provenance
+    _text(item, "description", description)
     guid = _text(item, "guid", group.guid)
     guid.set("isPermaLink", "false")
     _text(item, "pubDate", _rfc822(group.members[0].published_at))
