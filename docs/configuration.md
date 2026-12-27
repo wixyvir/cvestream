@@ -133,9 +133,11 @@ The daemon reloads the file by itself, without a restart. The revision of the fi
 
 When the new content is invalid, the daemon keeps the last valid configuration and logs `config.rejected` with the field errors (never a token). When the file cannot be read, it keeps it too and logs `config.unavailable`. See [operations.md](operations.md).
 
-## LLM enrichment (optional, story 6.3)
+## LLM enrichment (optional, stories 6.3 and 6.5)
 
 Off by default. With `llm.enabled: false` nothing changes: no request, no extra database pass, byte-identical feeds.
+
+Story 6.5 extends the summary to group items: when `llm.summary` asks for one and at least one group member has a non-empty shown description, one `GROUP_SUMMARY` request is made per group. The input text is the concatenation of the members' shown descriptions (separated by blank lines, in member order). The verdict is stored once with a `group_guid` and referenced by every member's publication; the group body starts with `Summary (AI): …` and ends with a `Provenance: AI summary (<model> v<version>)` line. Group members never get individual enrichment.
 
 ```yaml
 # settings.yaml
