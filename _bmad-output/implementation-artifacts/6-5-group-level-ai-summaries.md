@@ -4,7 +4,7 @@ baseline_commit: 0a4b3ce
 
 # Story 6.5: Group-level AI summaries
 
-Status: ready-for-dev
+Status: in-progress
 
 <!-- Created from the open question 2 decision of story 6.3 (2026-12-26): "group members get a summary in a sentence" — decided but not implemented in 6.3. -->
 

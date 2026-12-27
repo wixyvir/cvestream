@@ -197,7 +197,7 @@ def test_prompt_sha256_is_stable() -> None:
         ),
         LlmTask.GROUP_SUMMARY: (
             1,
-            "c6ba2d960ed3cd75cca7cc139c3df8405bd42087c1a4b89409dd1574b1ab2cee",
+            "e3a0faea8f33c805877ebe0e5d8a24e361dabdd94d22a67498f125eb2e8eb96c",
         ),
     }
     for task in LlmTask:

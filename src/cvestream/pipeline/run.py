@@ -425,7 +425,7 @@ def run(
                             _entry_summary(endpoint, pd.decision),
                         )
                     )
-            candidates = build_candidates(
+            candidates, group_candidates = build_candidates(
                 planned_tuples,
                 default_summary=enrichment.summary,
                 classify=enrichment.classify,
@@ -434,6 +434,7 @@ def run(
 
             requests = build_requests(
                 candidates,
+                group_candidates,
                 default_summary=enrichment.summary,
                 classify=enrichment.classify,
                 description_max_chars=description_max_chars,
