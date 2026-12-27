@@ -31,7 +31,7 @@ State survives restarts; a restart never re-posts.
 
 ### Optional LLM enrichment
 
-Off by default. With `llm.enabled: true` in `settings.yaml`, any OpenAI-compatible provider (Mistral, Ollama, vLLM) can summarise long advisories (`Summary (AI): …` in the feed item) and fill the impact code when CISA KEV has no data (`RCE (AI)`). Fail-open and bounded: per-call timeout, per-run call budget, 5-minute phase cap. Answers are cached in `llm_verdict` and frozen once published. Advisory descriptions are sent to the provider — see the data-egress note in `docs/configuration.md`.
+Off by default. With `llm.enabled: true` in `settings.yaml`, any OpenAI-compatible provider (Mistral, Ollama, vLLM) can summarise long advisories (`Summary (AI): …` in the feed item), fill the impact code when CISA KEV has no data (`RCE (AI)`), and summarise a whole group burst in one sentence (`Summary (AI): …` as the first line of a group item, story 6.5). Fail-open and bounded: per-call timeout, per-run call budget, 5-minute phase cap. Answers are cached in `llm_verdict` and frozen once published. Advisory descriptions are sent to the provider — see the data-egress note in `docs/configuration.md`.
 
 ## Self-hosted quick start
 

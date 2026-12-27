@@ -1,5 +1,5 @@
 # generated: 2026-10-26
-# last_updated: 2026-12-27
+# last_updated: 2026-12-28
 # project: cvestream
 # project_key: NOKEY
 # tracking_system: file-system
@@ -97,7 +97,7 @@
 #     previous stories than the default "create next after done" flow.
 
 generated: 2026-10-26
-last_updated: 2026-12-27
+last_updated: 2026-12-28
 project: cvestream
 project_key: NOKEY
 tracking_system: file-system
@@ -145,5 +145,5 @@ development_status:
   6-2-readable-items-without-an-llm: done
   6-3-llm-foundation-ai-summary-and-classification: done
   6-4-llm-context-filter: backlog
-  6-5-group-level-ai-summaries: ready-for-dev
+  6-5-group-level-ai-summaries: review
   epic-6-retrospective: optional

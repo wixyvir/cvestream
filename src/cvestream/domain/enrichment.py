@@ -11,10 +11,11 @@ from enum import StrEnum
 
 
 class LlmTask(StrEnum):
-    """The two enrichment tasks (story 6.3)."""
+    """The enrichment tasks (story 6.3, story 6.5)."""
 
     CLASSIFY = "classify"
     SUMMARY = "summary"
+    GROUP_SUMMARY = "group_summary"
 
 
 def input_hash(text: str) -> str:
@@ -58,3 +59,5 @@ class StoredVerdict:
     model: str
     output: str | None
     is_accepted: bool
+    # Group item GUID (story 6.5); None for single-item verdicts.
+    group_guid: str | None = None

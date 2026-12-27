@@ -1543,7 +1543,11 @@ class _FakeEnricher:
         on_enrich: Callable[[], None] | None = None,
     ) -> None:
         self.model = model
-        self._versions = versions or {LlmTask.CLASSIFY: 1, LlmTask.SUMMARY: 1}
+        self._versions = versions or {
+            LlmTask.CLASSIFY: 1,
+            LlmTask.SUMMARY: 1,
+            LlmTask.GROUP_SUMMARY: 1,
+        }
         self._answers = answers or {}
         self._on_enrich = on_enrich
         self.calls = 0
@@ -1929,3 +1933,343 @@ def test_the_global_summary_applies_when_neither_entry_nor_endpoint_set(
     )
     assert enricher.calls == 1
     assert b"Summary (AI):" in result.feeds["team-php"].xml
+
+
+# --- story 6.5: group-level AI summaries ---------------------------------------
+
+
+def _group_ih(*descriptions: str) -> str:
+    """The input hash of a group summary request (members joined by \\n\\n)."""
+    return input_hash("\n\n".join(descriptions))
+
+
+def test_a_group_of_three_builds_one_group_summary_request(
+    state: State, fake_clock: FakeClock
+) -> None:
+    enricher = _FakeEnricher()
+    run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    assert enricher.calls == 1
+    group_requests = [r for r in enricher.requests if r.task is LlmTask.GROUP_SUMMARY]
+    assert len(group_requests) == 1
+    # The input text is the concatenation of the members' shown descriptions.
+    assert group_requests[0].text == "A flaw\n\nA flaw\n\nA flaw"
+    assert group_requests[0].input_hash == _group_ih("A flaw", "A flaw", "A flaw")
+    # No per-member requests: group members are never enriched individually.
+    assert all(r.task is LlmTask.GROUP_SUMMARY for r in enricher.requests)
+
+
+def test_a_group_with_no_descriptions_makes_no_request(
+    state: State, fake_clock: FakeClock
+) -> None:
+    records = [replace(r, description=None) for r in _euvd_records(fake_clock, 3)]
+    enricher = _FakeEnricher()
+    run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*records)],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    assert enricher.calls == 0
+    assert enricher.requests == []
+
+
+def test_group_summary_off_makes_no_request(
+    state: State, fake_clock: FakeClock
+) -> None:
+    enricher = _FakeEnricher()
+    run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.OFF, classify=False),
+    )
+    assert enricher.calls == 0
+    assert enricher.requests == []
+
+
+def test_group_summary_on_overflow_asks_when_combined_text_exceeds_limit(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # The combined text of 3 members ("A flaw\n\nA flaw\n\nA flaw" = 20 chars)
+    # is below the default 350, so on_overflow does not ask.
+    enricher = _FakeEnricher()
+    run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(
+            enricher, summary=SummaryMode.ON_OVERFLOW, classify=False
+        ),
+        description_max_chars=350,
+    )
+    assert enricher.calls == 0
+    # With a tiny limit, the combined text exceeds it: on_overflow asks.
+    fake_clock.advance(timedelta(minutes=15))
+    enricher2 = _FakeEnricher()
+    run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3, score=9.8))],
+        fake_clock,
+        enrichment=_enrichment(
+            enricher2, summary=SummaryMode.ON_OVERFLOW, classify=False
+        ),
+        description_max_chars=10,
+    )
+    assert enricher2.calls == 1
+    assert any(r.task is LlmTask.GROUP_SUMMARY for r in enricher2.requests)
+
+
+def test_two_groups_with_the_same_descriptions_share_one_request(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # Two endpoints group the same 3 vulnerabilities: same descriptions, same
+    # order → same input hash → one request (dedup on (task, input_hash)).
+    enricher = _FakeEnricher()
+    snapshot = _snapshot(
+        _endpoint("team-php", group_by_product=True),
+        _endpoint("team-python", group_by_product=True),
+    )
+    run(
+        state,
+        snapshot,
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    group_requests = [r for r in enricher.requests if r.task is LlmTask.GROUP_SUMMARY]
+    # Two distinct group_guids (different endpoint_id), but the same input
+    # hash: the dedup key is (task, input_hash), so only one request.
+    assert len(group_requests) == 1
+
+
+def test_group_summary_fail_open_publishes_without_summary(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # The enricher returns no answers: every completion failed. The group
+    # publishes without a summary (member lines only, as story 5.2 renders).
+    enricher = _FakeEnricher()  # no answers
+    result = run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    assert len(result.decisions) == 3
+    assert result.feeds["team-php"].item_count == 1  # one group item
+    assert b"Summary (AI):" not in result.feeds["team-php"].xml
+    assert _count(state, schema.llm_verdict) == 0
+
+
+def test_no_llm_call_for_group_summary_happens_while_a_transaction_is_open(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # AC 11: during enrich() the preview pass has rolled back and released
+    # the write lock — a write here proves no transaction is open.
+    def check() -> None:
+        with state.transaction() as repo:
+            repo.set_cursor("probe", "x", fake_clock.now())
+
+    enricher = _FakeEnricher(on_enrich=check)
+    run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    assert enricher.calls == 1
+    assert _count(state, schema.source_record) == 3
+
+
+def test_group_summary_requests_are_interleaved_by_priority(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # A known-exploited single item sorts before a group; a group sorts by
+    # its most severe member's band, then the first member's primary ID.
+    enricher = _FakeEnricher()
+    kev_record = _kev(fake_clock, cve="CVE-2026-1999")
+    records = [*_euvd_records(fake_clock, 3), kev_record]
+    run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*records)],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=True),
+    )
+    # The KEV item is known-exploited: it sorts first. The group sorts after.
+    tasks_in_order = [r.task for r in enricher.requests]
+    # CLASSIFY for the KEV item (known-exploited, no deterministic code),
+    # then SUMMARY for the KEV item, then GROUP_SUMMARY for the group.
+    assert LlmTask.GROUP_SUMMARY in tasks_in_order
+    group_index = tasks_in_order.index(LlmTask.GROUP_SUMMARY)
+    # The group request comes after any known-exploited single-item request.
+    kev_requests = [
+        i
+        for i, r in enumerate(enricher.requests)
+        if r.task in (LlmTask.CLASSIFY, LlmTask.SUMMARY)
+    ]
+    assert all(i < group_index for i in kev_requests)
+
+
+def test_group_summary_verdict_is_stored_once_and_referenced_by_all_members(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # AC 8: one llm_verdict row with group_guid set; every member's
+    # publication.summary_verdict_id references that same row.
+    enricher = _FakeEnricher(
+        {
+            (LlmTask.GROUP_SUMMARY, _group_ih("A flaw", "A flaw", "A flaw")): Answer(
+                "Group summary", True
+            )
+        }
+    )
+    run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    with state.transaction() as repo:
+        verdicts = repo._connection.execute(select(schema.llm_verdict)).all()
+        publications = repo._connection.execute(select(schema.publication)).all()
+    # One verdict row, with group_guid set.
+    assert len(verdicts) == 1
+    verdict = verdicts[0]
+    assert verdict.task == "group_summary"
+    assert verdict.group_guid is not None
+    assert verdict.output == "Group summary"
+    assert verdict.is_accepted is True
+    # All three members reference the same verdict.
+    assert len(publications) == 3
+    assert all(p.summary_verdict_id == verdict.id for p in publications)
+    assert all(p.group_guid == verdict.group_guid for p in publications)
+
+
+def test_a_rerun_with_unchanged_data_makes_no_new_group_summary_call(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # AC 9: a stored group verdict is found by group_guid; re-running the
+    # same data publishes nothing new and makes no new LLM call.
+    enricher = _FakeEnricher(
+        {
+            (LlmTask.GROUP_SUMMARY, _group_ih("A flaw", "A flaw", "A flaw")): Answer(
+                "Group summary", True
+            )
+        }
+    )
+    snapshot = _snapshot(_endpoint(group_by_product=True))
+    run(
+        state,
+        snapshot,
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    assert enricher.calls == 1
+    # Re-run with the same data: nothing is re-published, no new call.
+    fake_clock.advance(timedelta(minutes=15))
+    second = run(
+        state,
+        snapshot,
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    assert second.decisions == ()
+    assert enricher.calls == 1  # no new call
+    with state.transaction() as repo:
+        verdicts = repo._connection.execute(select(schema.llm_verdict)).all()
+    assert len(verdicts) == 1
+
+
+def test_a_rejected_group_summary_is_stored_but_never_referenced(
+    state: State, fake_clock: FakeClock
+) -> None:
+    enricher = _FakeEnricher(
+        {
+            (LlmTask.GROUP_SUMMARY, _group_ih("A flaw", "A flaw", "A flaw")): Answer(
+                "See https://x.test", False, "url"
+            )
+        }
+    )
+    result = run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    # The group publishes without a summary (member lines only).
+    assert b"Summary (AI):" not in result.feeds["team-php"].xml
+    with state.transaction() as repo:
+        verdicts = repo._connection.execute(select(schema.llm_verdict)).all()
+        publications = repo._connection.execute(select(schema.publication)).all()
+    assert len(verdicts) == 1
+    assert verdicts[0].is_accepted is False
+    assert verdicts[0].group_guid is not None
+    # No member references the rejected verdict.
+    assert all(p.summary_verdict_id is None for p in publications)
+
+
+def test_group_summary_verdict_is_not_stored_when_llm_is_off(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # AC 18: with llm.enabled: false, no group summary request is made.
+    result = run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+    )
+    assert len(result.decisions) == 3
+    assert result.llm == {
+        "calls": 0,
+        "cache_hits": 0,
+        "failures": 0,
+        "budget_exhausted": 0,
+    }
+    assert _count(state, schema.llm_verdict) == 0
+    with state.transaction() as repo:
+        publications = repo._connection.execute(select(schema.publication)).all()
+    assert all(p.summary_verdict_id is None for p in publications)
+
+
+def test_group_summary_is_rendered_in_the_feed(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # AC 12, AC 13: the rendered group item shows the AI summary and the
+    # provenance line.
+    enricher = _FakeEnricher(
+        {
+            (LlmTask.GROUP_SUMMARY, _group_ih("A flaw", "A flaw", "A flaw")): Answer(
+                "Group summary text", True
+            )
+        },
+        model="mistral-small-latest",
+    )
+    result = run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    xml = result.feeds["team-php"].xml
+    assert b"Summary (AI):" in xml
+    assert b"Group summary text" in xml
+    assert b"Provenance:" in xml
+    assert b"AI summary (mistral-small-latest v1)" in xml
+    # The group counts as one rendered item.
+    assert result.feeds["team-php"].item_count == 1
