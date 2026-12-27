@@ -406,6 +406,7 @@ These rules are also the defence against prompt injection in advisory text. `ren
 7. **Limits:** 30 s per completion, 50 calls per run, 4 at a time, 5 minutes per phase. Only the first two are settings.
 8. **Unquoted `off` is refused** with a hint, as for `min_version`. Alternative: accept `false` as `off`, which the JSON Schema would then have to allow.
 9. **`json_object` mode only.** A provider that refuses it gives failures, never blocked items. Alternative: a setting for the response format.
+10. **Optional `llm.reasoning_effort` pass-through.** DEFERRED 2026-12-27 (Cyprien): not implemented. An opt-in setting, sent only when set, would let Mistral reasoning models cut thinking cost — probed live 2026-12-26 on a real advisory: 580 completion tokens at default effort vs 134 with `reasoning_effort: "low"` (both accepted). Provider-specific (Ollama/vLLM may reject the parameter), so it must stay opt-in; adding it means `LlmSettings` + `schemas/config-v1.json` regeneration + docs + tests in one commit. The shipped client (no `temperature`, `max_tokens` 2000, content parts parsed) works without it.
 
 ### Project Structure Notes
 
