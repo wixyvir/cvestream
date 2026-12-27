@@ -145,5 +145,5 @@ development_status:
   6-2-readable-items-without-an-llm: done
   6-3-llm-foundation-ai-summary-and-classification: done
   6-4-llm-context-filter: backlog
-  6-5-group-level-ai-summaries: in-progress
+  6-5-group-level-ai-summaries: review
   epic-6-retrospective: optional
