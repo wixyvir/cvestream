@@ -2120,3 +2120,127 @@ def test_group_summary_requests_are_interleaved_by_priority(
         if r.task in (LlmTask.CLASSIFY, LlmTask.SUMMARY)
     ]
     assert all(i < group_index for i in kev_requests)
+
+
+def test_group_summary_verdict_is_stored_once_and_referenced_by_all_members(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # AC 8: one llm_verdict row with group_guid set; every member's
+    # publication.summary_verdict_id references that same row.
+    enricher = _FakeEnricher(
+        {
+            (LlmTask.GROUP_SUMMARY, _group_ih("A flaw", "A flaw", "A flaw")): Answer(
+                "Group summary", True
+            )
+        }
+    )
+    run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    with state.transaction() as repo:
+        verdicts = repo._connection.execute(select(schema.llm_verdict)).all()
+        publications = repo._connection.execute(select(schema.publication)).all()
+    # One verdict row, with group_guid set.
+    assert len(verdicts) == 1
+    verdict = verdicts[0]
+    assert verdict.task == "group_summary"
+    assert verdict.group_guid is not None
+    assert verdict.output == "Group summary"
+    assert verdict.is_accepted is True
+    # All three members reference the same verdict.
+    assert len(publications) == 3
+    assert all(p.summary_verdict_id == verdict.id for p in publications)
+    assert all(p.group_guid == verdict.group_guid for p in publications)
+
+
+def test_a_rerun_with_unchanged_data_makes_no_new_group_summary_call(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # AC 9: a stored group verdict is found by group_guid; re-running the
+    # same data publishes nothing new and makes no new LLM call.
+    enricher = _FakeEnricher(
+        {
+            (LlmTask.GROUP_SUMMARY, _group_ih("A flaw", "A flaw", "A flaw")): Answer(
+                "Group summary", True
+            )
+        }
+    )
+    snapshot = _snapshot(_endpoint(group_by_product=True))
+    run(
+        state,
+        snapshot,
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    assert enricher.calls == 1
+    # Re-run with the same data: nothing is re-published, no new call.
+    fake_clock.advance(timedelta(minutes=15))
+    second = run(
+        state,
+        snapshot,
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    assert second.decisions == ()
+    assert enricher.calls == 1  # no new call
+    with state.transaction() as repo:
+        verdicts = repo._connection.execute(select(schema.llm_verdict)).all()
+    assert len(verdicts) == 1
+
+
+def test_a_rejected_group_summary_is_stored_but_never_referenced(
+    state: State, fake_clock: FakeClock
+) -> None:
+    enricher = _FakeEnricher(
+        {
+            (LlmTask.GROUP_SUMMARY, _group_ih("A flaw", "A flaw", "A flaw")): Answer(
+                "See https://x.test", False, "url"
+            )
+        }
+    )
+    result = run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+        enrichment=_enrichment(enricher, summary=SummaryMode.ALWAYS, classify=False),
+    )
+    # The group publishes without a summary (member lines only).
+    assert b"Summary (AI):" not in result.feeds["team-php"].xml
+    with state.transaction() as repo:
+        verdicts = repo._connection.execute(select(schema.llm_verdict)).all()
+        publications = repo._connection.execute(select(schema.publication)).all()
+    assert len(verdicts) == 1
+    assert verdicts[0].is_accepted is False
+    assert verdicts[0].group_guid is not None
+    # No member references the rejected verdict.
+    assert all(p.summary_verdict_id is None for p in publications)
+
+
+def test_group_summary_verdict_is_not_stored_when_llm_is_off(
+    state: State, fake_clock: FakeClock
+) -> None:
+    # AC 18: with llm.enabled: false, no group summary request is made.
+    result = run(
+        state,
+        _snapshot(_endpoint(group_by_product=True)),
+        [_batch(*_euvd_records(fake_clock, 3))],
+        fake_clock,
+    )
+    assert len(result.decisions) == 3
+    assert result.llm == {
+        "calls": 0,
+        "cache_hits": 0,
+        "failures": 0,
+        "budget_exhausted": 0,
+    }
+    assert _count(state, schema.llm_verdict) == 0
+    with state.transaction() as repo:
+        publications = repo._connection.execute(select(schema.publication)).all()
+    assert all(p.summary_verdict_id is None for p in publications)

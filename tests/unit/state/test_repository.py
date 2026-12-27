@@ -770,3 +770,123 @@ def test_merge_vulnerabilities_keeps_verdicts_and_references(state: State) -> No
         assert publications[0].vulnerability_id == survivor
         assert publications[0].summary is not None
         assert publications[0].summary.text == "Text"
+
+
+# --- group verdicts (story 6.5, AC 8, AC 9) -----------------------------------
+
+
+def test_add_verdict_with_group_guid_and_find_group_verdict(state: State) -> None:
+    with state.transaction() as repo:
+        vid = _vulnerability(repo)
+        group_guid = "cvestream:e:group-new:0123456789abcdef"
+        row_id = repo.add_verdict(
+            vid,
+            LlmTask.GROUP_SUMMARY,
+            "h1",
+            1,
+            "m1",
+            "Group summary text",
+            True,
+            NOW,
+            group_guid=group_guid,
+        )
+        found = repo.find_group_verdict(
+            group_guid, LlmTask.GROUP_SUMMARY, model="m1", prompt_version=1
+        )
+        assert found is not None
+        assert found.id == row_id
+        assert found.group_guid == group_guid
+        assert found.output == "Group summary text"
+        # A different group_guid does not match.
+        assert (
+            repo.find_group_verdict(
+                "other-group", LlmTask.GROUP_SUMMARY, model="m1", prompt_version=1
+            )
+            is None
+        )
+        # A different task does not match.
+        assert (
+            repo.find_group_verdict(
+                group_guid, LlmTask.SUMMARY, model="m1", prompt_version=1
+            )
+            is None
+        )
+        # A different model or prompt version asks again.
+        assert (
+            repo.find_group_verdict(
+                group_guid, LlmTask.GROUP_SUMMARY, model="m2", prompt_version=1
+            )
+            is None
+        )
+
+
+def test_find_group_verdict_prefers_the_published_verdict(state: State) -> None:
+    # AC 14: frozen once published, even when the model or version changed.
+    with state.transaction() as repo:
+        vid = _vulnerability(repo)
+        group_guid = "cvestream:e:group-new:0123456789abcdef"
+        old_id = repo.add_verdict(
+            vid,
+            LlmTask.GROUP_SUMMARY,
+            "h1",
+            1,
+            "m1",
+            "old",
+            True,
+            NOW,
+            group_guid=group_guid,
+        )
+        repo.add_publication(
+            vid,
+            _decision(),
+            NOW,
+            group_guid=group_guid,
+            summary_verdict_id=old_id,
+        )
+        repo.add_verdict(
+            vid,
+            LlmTask.GROUP_SUMMARY,
+            "h1",
+            2,
+            "m2",
+            "new",
+            True,
+            NOW,
+            group_guid=group_guid,
+        )
+        found = repo.find_group_verdict(
+            group_guid, LlmTask.GROUP_SUMMARY, model="m2", prompt_version=2
+        )
+        assert found is not None
+        assert found.id == old_id
+
+
+def test_single_item_verdicts_have_null_group_guid(state: State) -> None:
+    with state.transaction() as repo:
+        vid = _vulnerability(repo)
+        repo.add_verdict(vid, LlmTask.SUMMARY, "h1", 1, "m", "text", True, NOW)
+        repo.add_verdict(vid, LlmTask.CLASSIFY, "h1", 1, "m", "RCE", True, NOW)
+        rows = repo._connection.execute(select(schema.llm_verdict)).all()
+        assert all(row.group_guid is None for row in rows)
+
+
+def test_find_verdict_returns_group_guid(state: State) -> None:
+    with state.transaction() as repo:
+        vid = _vulnerability(repo)
+        group_guid = "cvestream:e:group-new:0123456789abcdef"
+        repo.add_verdict(
+            vid,
+            LlmTask.GROUP_SUMMARY,
+            "h1",
+            1,
+            "m",
+            "text",
+            True,
+            NOW,
+            group_guid=group_guid,
+        )
+        found = repo.find_verdict(
+            vid, LlmTask.GROUP_SUMMARY, "h1", model="m", prompt_version=1
+        )
+        assert found is not None
+        assert found.group_guid == group_guid

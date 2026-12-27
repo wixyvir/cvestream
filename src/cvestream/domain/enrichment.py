@@ -59,3 +59,5 @@ class StoredVerdict:
     model: str
     output: str | None
     is_accepted: bool
+    # Group item GUID (story 6.5); None for single-item verdicts.
+    group_guid: str | None = None

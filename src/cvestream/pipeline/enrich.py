@@ -224,6 +224,7 @@ def build_requests(
     classify: bool,
     description_max_chars: int,
     find_verdict: Callable[[int, LlmTask, str], StoredVerdict | None],
+    find_group_verdict: Callable[[str, LlmTask], StoredVerdict | None],
 ) -> list[EnrichmentRequest]:
     """Build the deduplicated, priority-ordered list of completion requests.
 
@@ -260,12 +261,10 @@ def build_requests(
             key = (LlmTask.GROUP_SUMMARY, ih)
             if key in seen:
                 continue
-            # Look for a stored verdict for the first member; found → no
-            # request. The group_guid-based lookup is refined in story 6.5
-            # Task 6 (after migration 0007).
-            first_vulnerability_id = candidate.members[0][0]
+            # Look for a stored verdict by group_guid; found → no request
+            # (story 6.5, AC 6, AC 9).
             if (
-                find_verdict(first_vulnerability_id, LlmTask.GROUP_SUMMARY, ih)
+                find_group_verdict(candidate.group_guid, LlmTask.GROUP_SUMMARY)
                 is not None
             ):
                 continue
@@ -324,4 +323,30 @@ def resolve_answer(
     if verdict is not None:
         return Answer(output=verdict.output, is_accepted=verdict.is_accepted), verdict
     answer = run_answers.get((task, ih))
+    return answer, None
+
+
+def resolve_group_answer(
+    group_guid: str,
+    ih: str,
+    *,
+    find_group_verdict: Callable[[str, LlmTask], StoredVerdict | None],
+    run_answers: Mapping[tuple[LlmTask, str], Answer],
+) -> tuple[Answer | None, StoredVerdict | None]:
+    """Resolve the group summary answer for (group_guid, input hash) (story 6.5).
+
+    Lookup order (AC 9, AC 14):
+    1. a verdict already referenced by any member's publication (frozen once
+       published), found by group_guid
+    2. the exact key in llm_verdict by (task, group_guid) (lowest id wins)
+    3. the run's answers from the enricher, by (task, input_hash)
+    4. None
+
+    Returns (answer, stored_verdict): the answer to apply and the stored
+    verdict row to reference from every member's publication.
+    """
+    verdict = find_group_verdict(group_guid, LlmTask.GROUP_SUMMARY)
+    if verdict is not None:
+        return Answer(output=verdict.output, is_accepted=verdict.is_accepted), verdict
+    answer = run_answers.get((LlmTask.GROUP_SUMMARY, ih))
     return answer, None

@@ -447,6 +447,7 @@ class Repository:
                 schema.llm_verdict.c.model,
                 schema.llm_verdict.c.output,
                 schema.llm_verdict.c.is_accepted,
+                schema.llm_verdict.c.group_guid,
             )
             .select_from(schema.publication)
             .join(
@@ -472,6 +473,7 @@ class Repository:
                 model=row.model,
                 output=row.output,
                 is_accepted=row.is_accepted,
+                group_guid=row.group_guid,
             )
         # 2. Exact key match (same model and prompt version), lowest id wins.
         row = self._connection.execute(
@@ -483,6 +485,7 @@ class Repository:
                 schema.llm_verdict.c.model,
                 schema.llm_verdict.c.output,
                 schema.llm_verdict.c.is_accepted,
+                schema.llm_verdict.c.group_guid,
             )
             .where(
                 schema.llm_verdict.c.vulnerability_id == vulnerability_id,
@@ -504,6 +507,96 @@ class Repository:
             model=row.model,
             output=row.output,
             is_accepted=row.is_accepted,
+            group_guid=row.group_guid,
+        )
+
+    def find_group_verdict(
+        self,
+        group_guid: str,
+        task: LlmTask,
+        *,
+        model: str,
+        prompt_version: int,
+    ) -> StoredVerdict | None:
+        """The stored verdict for (task, group_guid) (story 6.5, AC 9).
+
+        Lookup order:
+        1. an accepted verdict referenced by any member's publication
+           (frozen once published), whatever its model or prompt version;
+        2. the exact key (same model and prompt version), lowest `id` wins,
+           accepted or rejected.
+        """
+        # 1. Referenced by a publication of any group member (frozen once
+        # published). Accepted only: a rejected verdict never blocks a re-ask.
+        row = self._connection.execute(
+            select(
+                schema.llm_verdict.c.id,
+                schema.llm_verdict.c.task,
+                schema.llm_verdict.c.input_hash,
+                schema.llm_verdict.c.prompt_version,
+                schema.llm_verdict.c.model,
+                schema.llm_verdict.c.output,
+                schema.llm_verdict.c.is_accepted,
+                schema.llm_verdict.c.group_guid,
+            )
+            .select_from(schema.publication)
+            .join(
+                schema.llm_verdict,
+                (schema.publication.c.summary_verdict_id == schema.llm_verdict.c.id)
+                | (schema.publication.c.impact_verdict_id == schema.llm_verdict.c.id),
+            )
+            .where(
+                schema.publication.c.group_guid == group_guid,
+                schema.llm_verdict.c.task == task.value,
+                schema.llm_verdict.c.is_accepted.is_(True),
+            )
+            .order_by(schema.llm_verdict.c.id)
+            .limit(1)
+        ).first()
+        if row is not None:
+            return StoredVerdict(
+                id=row.id,
+                task=LlmTask(row.task),
+                input_hash=row.input_hash,
+                prompt_version=row.prompt_version,
+                model=row.model,
+                output=row.output,
+                is_accepted=row.is_accepted,
+                group_guid=row.group_guid,
+            )
+        # 2. Exact key match by group_guid (same model and prompt version),
+        # lowest id wins.
+        row = self._connection.execute(
+            select(
+                schema.llm_verdict.c.id,
+                schema.llm_verdict.c.task,
+                schema.llm_verdict.c.input_hash,
+                schema.llm_verdict.c.prompt_version,
+                schema.llm_verdict.c.model,
+                schema.llm_verdict.c.output,
+                schema.llm_verdict.c.is_accepted,
+                schema.llm_verdict.c.group_guid,
+            )
+            .where(
+                schema.llm_verdict.c.group_guid == group_guid,
+                schema.llm_verdict.c.task == task.value,
+                schema.llm_verdict.c.model == model,
+                schema.llm_verdict.c.prompt_version == prompt_version,
+            )
+            .order_by(schema.llm_verdict.c.id)
+            .limit(1)
+        ).first()
+        if row is None:
+            return None
+        return StoredVerdict(
+            id=row.id,
+            task=LlmTask(row.task),
+            input_hash=row.input_hash,
+            prompt_version=row.prompt_version,
+            model=row.model,
+            output=row.output,
+            is_accepted=row.is_accepted,
+            group_guid=row.group_guid,
         )
 
     def add_verdict(
@@ -516,6 +609,8 @@ class Repository:
         output: str | None,
         is_accepted: bool,
         now: datetime,
+        *,
+        group_guid: str | None = None,
     ) -> int:
         """Store a verdict row; returns its id."""
         result = self._connection.execute(
@@ -528,6 +623,7 @@ class Repository:
                 output=output[:1000] if output is not None else None,
                 is_accepted=is_accepted,
                 created_at=now,
+                group_guid=group_guid,
             )
         )
         primary_key = result.inserted_primary_key

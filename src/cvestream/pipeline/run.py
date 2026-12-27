@@ -51,8 +51,10 @@ from cvestream.pipeline.enrich import (
     build_candidates,
     build_requests,
     effective_summary_mode,
+    group_summary_text,
     needs_summary,
     resolve_answer,
+    resolve_group_answer,
 )
 from cvestream.pipeline.render import (
     FeedEntry,
@@ -325,6 +327,21 @@ def _find_verdict(
     )
 
 
+def _find_group_verdict(
+    repository: Repository,
+    enricher: Enricher,
+    group_guid: str,
+    task: LlmTask,
+) -> StoredVerdict | None:
+    """The stored group verdict for this run's model and prompt versions."""
+    return repository.find_group_verdict(
+        group_guid,
+        task,
+        model=enricher.model,
+        prompt_version=enricher.prompt_version(task),
+    )
+
+
 def _store_verdict(
     repository: Repository,
     enricher: Enricher,
@@ -334,6 +351,8 @@ def _store_verdict(
     answer: Answer,
     now: datetime,
     fresh_verdict_ids: set[int],
+    *,
+    group_guid: str | None = None,
 ) -> int:
     """Store a fresh answer, accepted or rejected, for the audit trail (AC 7).
 
@@ -349,6 +368,7 @@ def _store_verdict(
         answer.output,
         answer.is_accepted,
         now,
+        group_guid=group_guid,
     )
     fresh_verdict_ids.add(verdict_id)
     return verdict_id
@@ -439,6 +459,9 @@ def run(
                 classify=enrichment.classify,
                 description_max_chars=description_max_chars,
                 find_verdict=partial(_find_verdict, preview_repo, enrichment.enricher),
+                find_group_verdict=partial(
+                    _find_group_verdict, preview_repo, enrichment.enricher
+                ),
             )
         # No transaction is open here: call the enricher.
         if requests:
@@ -465,6 +488,80 @@ def run(
         # Distinct (vulnerability, task) pairs served from a stored verdict.
         counted_hits: set[tuple[int, LlmTask]] = set()
 
+        # Resolve group summary answers (story 6.5): one shared verdict per
+        # group, referenced by every member's publication.
+        group_summary_verdict_ids: dict[str, int] = {}
+        if enrichment is not None:
+            enricher = enrichment.enricher
+            # Build group candidates from the real plan (same as preview).
+            planned_tuples: list[
+                tuple[
+                    int,
+                    PublicationDecision,
+                    str | None,
+                    Vulnerability,
+                    SummaryMode | None,
+                ]
+            ] = []
+            for endpoint in endpoints:
+                for pd in plan.planned.get(endpoint.id, []):
+                    planned_tuples.append(
+                        (
+                            pd.vulnerability_id,
+                            pd.decision,
+                            pd.group_guid,
+                            vulnerabilities[pd.vulnerability_id],
+                            _entry_summary(endpoint, pd.decision),
+                        )
+                    )
+            _, group_candidates = build_candidates(
+                planned_tuples,
+                default_summary=enrichment.summary,
+                classify=enrichment.classify,
+                description_max_chars=description_max_chars,
+            )
+            find_group = partial(_find_group_verdict, repository, enricher)
+            for group_candidate in group_candidates:
+                text = group_summary_text(group_candidate.members)
+                if not text:
+                    continue
+                ih = input_hash(text)
+                answer, verdict = resolve_group_answer(
+                    group_candidate.group_guid,
+                    ih,
+                    find_group_verdict=find_group,
+                    run_answers=run_answers,
+                )
+                if verdict is not None:
+                    first_vulnerability_id = group_candidate.members[0][0]
+                    _note_cache_hit(
+                        llm_counters,
+                        counted_hits,
+                        fresh_verdict_ids,
+                        first_vulnerability_id,
+                        LlmTask.GROUP_SUMMARY,
+                        verdict,
+                    )
+                    if verdict.is_accepted and verdict.output is not None:
+                        group_summary_verdict_ids[group_candidate.group_guid] = (
+                            verdict.id
+                        )
+                elif answer is not None:
+                    first_vulnerability_id = group_candidate.members[0][0]
+                    new_id = _store_verdict(
+                        repository,
+                        enricher,
+                        first_vulnerability_id,
+                        LlmTask.GROUP_SUMMARY,
+                        ih,
+                        answer,
+                        now,
+                        fresh_verdict_ids,
+                        group_guid=group_candidate.group_guid,
+                    )
+                    if answer.is_accepted and answer.output is not None:
+                        group_summary_verdict_ids[group_candidate.group_guid] = new_id
+
         # Write phase: apply enrichment, add publications, render feeds.
         for endpoint in endpoints:
             for planned_decision in plan.planned.get(endpoint.id, []):
@@ -473,7 +570,13 @@ def run(
                 summary_verdict_id: int | None = None
                 impact_verdict_id: int | None = None
 
-                # Apply enrichment answers (LLM on only).
+                # Group members share the group's summary verdict (story 6.5).
+                if planned_decision.group_guid is not None:
+                    summary_verdict_id = group_summary_verdict_ids.get(
+                        planned_decision.group_guid
+                    )
+
+                # Apply enrichment answers (LLM on only, single items only).
                 if enrichment is not None and planned_decision.group_guid is None:
                     enricher = enrichment.enricher
                     find = partial(_find_verdict, repository, enricher)
