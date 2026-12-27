@@ -14,6 +14,7 @@ from cvestream.llm.tasks import (
     TASKS,
     prompt_sha256,
     validate_classify,
+    validate_group_summary,
     validate_summary,
 )
 
@@ -126,6 +127,62 @@ def test_validate_classify_lone_surrogate_is_a_failure() -> None:
         validate_classify('{"code": "R\ud800CE"}')
 
 
+# --- group_summary validation (story 6.5) -------------------------------------
+
+
+def test_validate_group_summary_accepts_valid_answer() -> None:
+    answer = validate_group_summary(
+        '{"summary": "Multiple flaws in the product allow remote code execution."}'
+    )
+    assert answer.is_accepted
+    assert answer.output == "Multiple flaws in the product allow remote code execution."
+
+
+def test_validate_group_summary_rejects_version_numbers() -> None:
+    answer = validate_group_summary('{"summary": "Affects version 8.5 and later"}')
+    assert not answer.is_accepted
+    assert answer.rule == "version-like"
+
+
+def test_validate_group_summary_rejects_cve_ids() -> None:
+    answer = validate_group_summary('{"summary": "See CVE-2024-12345 for details"}')
+    assert not answer.is_accepted
+    assert answer.rule == "identifier"
+
+
+def test_validate_group_summary_rejects_urls() -> None:
+    answer = validate_group_summary('{"summary": "See https://example.com for info"}')
+    assert not answer.is_accepted
+    assert answer.rule == "url"
+
+
+def test_validate_group_summary_rejects_too_long() -> None:
+    answer = validate_group_summary('{"summary": "' + "x" * 221 + '"}')
+    assert not answer.is_accepted
+    assert answer.rule == "length"
+
+
+def test_validate_group_summary_rejects_empty() -> None:
+    answer = validate_group_summary('{"summary": ""}')
+    assert not answer.is_accepted
+    assert answer.rule == "length"
+
+
+def test_validate_group_summary_wrong_shape_is_a_failure() -> None:
+    with pytest.raises(LlmResponseError):
+        validate_group_summary('{"text": "hello"}')
+
+
+def test_validate_group_summary_invalid_json_is_a_failure() -> None:
+    with pytest.raises(LlmResponseError):
+        validate_group_summary("not json")
+
+
+def test_validate_group_summary_lone_surrogate_is_a_failure() -> None:
+    with pytest.raises(LlmResponseError):
+        validate_group_summary('{"summary": "Attackers can run code \\ud800."}')
+
+
 def test_prompt_sha256_is_stable() -> None:
     # Pin the prompt hashes next to their versions: editing a prompt
     # without bumping the version must fail this test.
@@ -137,6 +194,10 @@ def test_prompt_sha256_is_stable() -> None:
         LlmTask.SUMMARY: (
             1,
             "c3853ca23507128cfc309aafbfedef9043951aeee8d87fd0d193693902a5f3fb",
+        ),
+        LlmTask.GROUP_SUMMARY: (
+            1,
+            "c6ba2d960ed3cd75cca7cc139c3df8405bd42087c1a4b89409dd1574b1ab2cee",
         ),
     }
     for task in LlmTask:
