@@ -183,7 +183,7 @@ llm_verdict = Table(
     "llm_verdict",
     metadata,
     Column("id", Integer, primary_key=True),
-    # `classify` or `summary`.
+    # `classify`, `summary` or `group_summary`.
     Column("task", Text, nullable=False),
     Column("vulnerability_id", ForeignKey("vulnerability.id"), nullable=False),
     # SHA-256 hex of the shown description (the input text).
@@ -194,6 +194,8 @@ llm_verdict = Table(
     Column("output", Text, nullable=True),
     Column("is_accepted", Boolean, nullable=False),
     Column("created_at", UTCDateTime, nullable=False),
+    # Group item GUID (story 6.5); NULL for single-item verdicts (classify, summary).
+    Column("group_guid", Text, nullable=True),
     # No unique constraint: two merged vulnerabilities can hold the same key.
     Index(None, "vulnerability_id"),
 )
