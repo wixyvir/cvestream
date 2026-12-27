@@ -39,6 +39,17 @@ CLASSIFY_INPUT_NONE = (
     "No security impact has been identified."
 )
 
+GROUP_SUMMARY_INPUT = (
+    "A vulnerability in Apache Tomcat allows remote attackers to execute "
+    "arbitrary code via a crafted HTTP request. The issue affects multiple "
+    "versions and can be triggered without authentication.\n\n"
+    "A second flaw in Apache Tomcat allows denial of service through a "
+    "malformed request header. All versions before the latest patch are "
+    "affected.\n\n"
+    "A third issue in Apache Tomcat exposes sensitive configuration "
+    "information to remote attackers without authentication."
+)
+
 
 async def record_fixture(
     client: LlmClient,
@@ -105,6 +116,12 @@ async def main() -> None:
         )
         await record_fixture(
             client, LlmTask.CLASSIFY, CLASSIFY_INPUT_NONE, "mistral_classify_none.json"
+        )
+        await record_fixture(
+            client,
+            LlmTask.GROUP_SUMMARY,
+            GROUP_SUMMARY_INPUT,
+            "mistral_group_summary.json",
         )
 
     print("Done.")

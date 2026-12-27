@@ -67,3 +67,25 @@ async def test_live_classify() -> None:
         )
         answer = spec.validate(content)
         assert answer.is_accepted, f"Classify rejected: {content}"
+
+
+@pytest.mark.anyio
+async def test_live_group_summary() -> None:
+    base_url, model, api_key = _settings()
+    async with HttpClient() as http:
+        client = LlmClient(http, base_url=base_url, model=model, api_key=api_key)
+        spec = TASKS[LlmTask.GROUP_SUMMARY]
+        content = await client.complete(
+            LlmTask.GROUP_SUMMARY,
+            spec.system_prompt,
+            "A vulnerability in Apache Tomcat allows remote attackers to "
+            "execute arbitrary code via a crafted HTTP request.\n\n"
+            "A second flaw in Apache Tomcat allows denial of service through "
+            "a malformed request header.\n\n"
+            "A third issue in Apache Tomcat exposes sensitive configuration "
+            "information to remote attackers without authentication.",
+        )
+        answer = spec.validate(content)
+        assert answer.is_accepted, f"Group summary rejected: {content}"
+        assert answer.output is not None
+        assert 1 <= len(answer.output) <= 220

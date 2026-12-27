@@ -130,6 +130,15 @@ def test_validate_classify_lone_surrogate_is_a_failure() -> None:
 # --- group_summary validation (story 6.5) -------------------------------------
 
 
+def test_validate_group_summary_accepts_recorded_fixture() -> None:
+    body = _load_fixture("mistral_group_summary.json")
+    content = json.loads(body)["choices"][0]["message"]["content"]
+    answer = validate_group_summary(content)
+    assert answer.is_accepted
+    assert answer.output is not None
+    assert 1 <= len(answer.output) <= 220
+
+
 def test_validate_group_summary_accepts_valid_answer() -> None:
     answer = validate_group_summary(
         '{"summary": "Multiple flaws in the product allow remote code execution."}'
